@@ -1,3 +1,13 @@
+<!--
+File:        docs/adr/ADR-002-ports-and-contracts.md
+Title:       ADR-002: Hybrid Platform Ports, Contracts, and Peripheral Ownership
+Author:      Carlos Daniel Perdomo Vela
+Date:        2026-12-16
+Version:     0.2.0
+Description: Architectural decision resolving ARCH-ADR-01 via silicon-agnostic
+             contracts, hybrid sync/async ports, and atomic peripheral ownership.
+-->
+
 # ADR-002: Hybrid Platform Ports, Contracts, and Peripheral Ownership
 
 ## Status

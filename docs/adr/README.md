@@ -10,6 +10,7 @@ for the RP2350 Secure OTA System.
 |---|---|---|
 | ADR-001 | Boot Strategy using RP2350 Secure Boot and Stage 2 OTA Bootloader | Accepted |
 | ADR-002 | Hybrid Platform Ports, Contracts, and Peripheral Ownership | Accepted |
+| ADR-003 | Dual-Sector Ping-Pong Metadata and Handoff-Based Trial Confirmation | Accepted |
 
 ## ADR Conventions
 
