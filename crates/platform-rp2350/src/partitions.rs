@@ -10,14 +10,26 @@
 //!              at compile time against the 4 MiB device ceiling.
 //! ============================================================================
 
-use boot_core::FlashLayout;
+use boot_contracts::IMAGE_HEADER_SIZE;
+use boot_core::{BootPolicy, FlashLayout};
 
+/// Base XIP flash mapping address on RP2350 (`0x1000_0000`).
+pub const FLASH_BASE_ADDR: u32 = 0x1000_0000;
 /// Total QSPI flash capacity on the Raspberry Pi Pico 2 W (4 MiB).
 pub const PICO2W_FLASH_SIZE: usize = 4 * 1024 * 1024;
 /// QSPI NOR flash erase sector size (4 KiB).
 pub const RP2350_ERASE_SIZE: u32 = 4096;
 /// QSPI NOR flash programming page size (256 B).
 pub const RP2350_PAGE_SIZE: u32 = 256;
+
+/// Target platform identifier (`"RP2350"` family + Pico 2 W board variant).
+pub const PICO2W_TARGET_ID: u32 = 0x2350_0001;
+/// Active signing public key identifier expected by default policy.
+pub const DEFAULT_PUBLIC_KEY_ID: u16 = 1;
+/// Hardware-bounded `TRIAL` watchdog supervision timeout (15 s <= 16.77 s RP2350 limit).
+pub const TRIAL_WATCHDOG_TIMEOUT_MS: u32 = 15_000;
+/// Maximum failed trial reboots before automatic rollback to confirmed image.
+pub const MAX_TRIAL_ATTEMPTS: u8 = 3;
 
 /// Stage 2 bootloader partition offset (`0x1000_0000`, 128 KiB).
 pub const BOOTLOADER_OFFSET: u32 = 0x0000_0000;
@@ -38,6 +50,11 @@ pub const SLOT_A_OFFSET: u32 = 0x0004_0000;
 /// Firmware Slot B offset (`0x1022_0000`).
 pub const SLOT_B_OFFSET: u32 = 0x0022_0000;
 
+/// Expected linked entry (`VTOR` base) address for Slot A images (`0x1004_0080`).
+pub const SLOT_A_LOAD_ADDR: u32 = FLASH_BASE_ADDR + SLOT_A_OFFSET + IMAGE_HEADER_SIZE as u32;
+/// Expected linked entry (`VTOR` base) address for Slot B images (`0x1022_0080`).
+pub const SLOT_B_LOAD_ADDR: u32 = FLASH_BASE_ADDR + SLOT_B_OFFSET + IMAGE_HEADER_SIZE as u32;
+
 /// Canonical 4 MiB Pico 2 W [`FlashLayout`] consumed by `boot-core`.
 pub const PICO2W_FLASH_LAYOUT: FlashLayout = FlashLayout {
     meta_a_offset: META_A_OFFSET,
@@ -46,6 +63,16 @@ pub const PICO2W_FLASH_LAYOUT: FlashLayout = FlashLayout {
     slot_a_offset: SLOT_A_OFFSET,
     slot_b_offset: SLOT_B_OFFSET,
     slot_size: SLOT_SIZE,
+};
+
+/// Default [`BootPolicy`] for Raspberry Pi Pico 2 W (Option B slot-linked images).
+pub const PICO2W_BOOT_POLICY: BootPolicy = BootPolicy {
+    expected_target_id: PICO2W_TARGET_ID,
+    expected_public_key_id: DEFAULT_PUBLIC_KEY_ID,
+    slot_a_load_addr: SLOT_A_LOAD_ADDR,
+    slot_b_load_addr: SLOT_B_LOAD_ADDR,
+    max_trial_attempts: MAX_TRIAL_ATTEMPTS,
+    trial_watchdog_ms: TRIAL_WATCHDOG_TIMEOUT_MS,
 };
 
 // Compile-time invariants verifying non-overlapping, erase-aligned 4 MiB budget.

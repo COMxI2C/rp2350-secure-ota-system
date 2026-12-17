@@ -73,6 +73,19 @@ impl FlashLayout {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BootPolicy {
     pub expected_target_id: u32,
+    pub expected_public_key_id: u16,
+    pub slot_a_load_addr: u32,
+    pub slot_b_load_addr: u32,
     pub max_trial_attempts: u8,
     pub trial_watchdog_ms: u32,
+}
+
+impl BootPolicy {
+    /// Returns the expected linked entry address (`VTOR` base) for `slot`.
+    pub const fn expected_load_addr(&self, slot: SlotId) -> u32 {
+        match slot {
+            SlotId::SlotA => self.slot_a_load_addr,
+            SlotId::SlotB => self.slot_b_load_addr,
+        }
+    }
 }

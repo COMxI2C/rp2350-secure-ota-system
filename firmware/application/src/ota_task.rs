@@ -2,45 +2,82 @@
 //! File:        firmware/application/src/ota_task.rs
 //! Module:      rp2350_ota_application::ota_task
 //! Author:      Carlos Daniel Perdomo Vela
-//! Date:        2026-12-16
-//! Version:     0.2.0
-//! Description: Pluggable cooperative Embassy task hosting the OTA service,
-//!              `CryptoPort` self-test, and real QSPI Flash Ping-Pong metadata
-//!              persistence check (`BootMetadataManager` + `Rp2350Flash`).
-//! Notes:       Yields between 16-byte hashing chunks so user tasks run smoothly.
+//! Date:        2026-12-17
+//! Version:     0.3.0
+//! Description: Pluggable cooperative Embassy task hosting the OTA middleware,
+//!              `CryptoPort` health self-test, read-only boot metadata audit,
+//!              and `TRIAL` confirmation via untrusted `UpdateRequest` + reset.
+//! Notes:       Never mutates `MetaA`/`MetaB` directly (enforces INV-01).
 //! ============================================================================
 
-use boot_contracts::{BootError, CryptoError, SlotId, UpdateOpState};
+use boot_contracts::{BootError, BootState, CryptoError, IMAGE_HEADER_SIZE, ImageHeader, UpdateOpState};
 use boot_core::BootMetadataManager;
 use defmt::{debug, error, info, trace, warn};
 use embassy_futures::yield_now;
 use embassy_time::Timer;
 use platform_rp2350::drivers::flash::Rp2350Flash;
 use platform_rp2350::drivers::sha256::{Enabled, Sha256};
+use platform_rp2350::drivers::system::Rp2350SystemControl;
+use platform_rp2350::drivers::uart_console::UartConsole;
 use platform_rp2350::partitions::{PICO2W_FLASH_LAYOUT, PICO2W_FLASH_SIZE};
-use system_ports::{CryptoPort, FlashPort, Sha256Session};
+use system_ports::{CryptoPort, FlashPort, Sha256Session, SystemControlPort};
+use update_core::{ApplicationConfirmation, StagingConfig};
 
 /// Cooperative OTA service task decoupled from the user application loop.
 #[embassy_executor::task]
 pub async fn ota_service_task(
     mut crypto: Sha256<Enabled>,
     mut flash: Rp2350Flash<'static, PICO2W_FLASH_SIZE>,
+    mut sys: Rp2350SystemControl<'static>,
+    mut console: UartConsole<'static>,
 ) {
     let state = UpdateOpState::Idle;
     info!("OTA service task started (state={})", state);
 
-    match run_crypto_selftest(&mut crypto).await {
-        Ok(()) => info!("CryptoPort SHA-256 boundary self-test passed (5/5 vectors)"),
-        Err(err) => error!("CryptoPort SHA-256 self-test failed: {}", err),
+    let crypto_ok = match run_crypto_selftest(&mut crypto).await {
+        Ok(()) => {
+            info!("CryptoPort SHA-256 boundary self-test passed (5/5 vectors)");
+            let _ = console.log_line(format_args!("[app] CryptoPort self-test OK (5/5 vectors)"));
+            true
+        }
+        Err(err) => {
+            error!("CryptoPort SHA-256 self-test failed: {}", err);
+            let _ = console.log_line(format_args!("[app] CryptoPort self-test FAILED: {err:?}"));
+            false
+        }
+    };
+
+    if crypto_ok {
+        match inspect_boot_state(&flash) {
+            Ok(Some(meta)) => {
+                info!(
+                    "Active boot metadata (read-only): seq={=u64}, state={}, slot={}, floor={=u32}",
+                    meta.seq, meta.boot_state, meta.confirmed_slot, meta.anti_rollback_floor
+                );
+                let _ = console.log_line(format_args!(
+                    "[app] Metadata seq={} state={:?} confirmed={:?} floor={}",
+                    meta.seq, meta.boot_state, meta.confirmed_slot, meta.anti_rollback_floor
+                ));
+
+                if meta.boot_state == BootState::Trial {
+                    if let Some(trial_slot) = meta.trial_slot {
+                        confirm_active_trial(&mut flash, &mut sys, &mut console, trial_slot);
+                    }
+                }
+            }
+            Ok(None) => {
+                warn!("Boot metadata unprovisioned on flash (standalone/dev mode)");
+                let _ = console.log_line(format_args!(
+                    "[app] Boot metadata unprovisioned (standalone dev mode)"
+                ));
+            }
+            Err(err) => {
+                error!("Failed inspecting boot metadata: {}", err);
+            }
+        }
     }
 
-    match exercise_physical_metadata(&mut flash) {
-        Ok((recovered_seq, committed_seq)) => info!(
-            "Physical QSPI Ping-Pong verified: recovered seq={=u64} -> committed seq={=u64}",
-            recovered_seq, committed_seq
-        ),
-        Err(err) => error!("Physical QSPI metadata test failed: {}", err),
-    }
+    let _ = console.flush();
 
     loop {
         debug!("OTA service idle heartbeat (state={})", state);
@@ -48,45 +85,62 @@ pub async fn ota_service_task(
     }
 }
 
-/// Loads persistent boot metadata from RP2350 QSPI flash (`MetaA`/`MetaB`),
-/// provisions `seq=1` on first boot, and commits `seq + 1` to the alternate sector.
-fn exercise_physical_metadata(flash: &mut impl FlashPort) -> Result<(u64, u64), BootError> {
+fn inspect_boot_state(flash: &impl FlashPort) -> Result<Option<boot_core::BootMetadataState>, BootError> {
     PICO2W_FLASH_LAYOUT.validate(&flash.geometry())?;
-
     let mut mgr = BootMetadataManager::new(
         PICO2W_FLASH_LAYOUT.meta_a_offset,
         PICO2W_FLASH_LAYOUT.meta_b_offset,
     );
+    match mgr.load(flash) {
+        Ok(state) => Ok(Some(state)),
+        Err(BootError::MetadataUnrecoverable) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
 
-    let recovered = match mgr.load(flash) {
-        Ok(state) => {
-            info!(
-                "Flash boot metadata recovered: seq={=u64}, state={}, slot={}, floor={=u32}",
-                state.seq, state.boot_state, state.confirmed_slot, state.anti_rollback_floor
-            );
-            state
-        }
-        Err(BootError::MetadataUnrecoverable) => {
-            info!("No valid metadata in QSPI flash; provisioning factory seq=1 into MetaA");
-            let seeded = mgr.provision_initial(flash, SlotId::SlotA, 1)?;
-            return Ok((0, seeded.seq));
-        }
-        Err(err) => return Err(err),
+fn confirm_active_trial(
+    flash: &mut impl FlashPort,
+    sys: &mut impl SystemControlPort,
+    console: &mut UartConsole<'_>,
+    trial_slot: boot_contracts::SlotId,
+) {
+    let slot_offset = PICO2W_FLASH_LAYOUT.slot_offset(trial_slot);
+    let mut raw_header = [0u8; IMAGE_HEADER_SIZE];
+    if let Err(err) = flash.read(slot_offset, &mut raw_header) {
+        error!("Failed reading active TRIAL header: {}", err);
+        return;
+    }
+    let header = ImageHeader::from_bytes(&raw_header);
+
+    let staging = StagingConfig {
+        staging_slot: trial_slot.other(),
+        staging_offset: PICO2W_FLASH_LAYOUT.slot_offset(trial_slot.other()),
+        staging_max_size: PICO2W_FLASH_LAYOUT.slot_size,
+        update_request_offset: PICO2W_FLASH_LAYOUT.update_request_offset,
     };
 
-    let committed = mgr.commit(flash, recovered.seq, recovered)?;
-
-    // Re-open with a fresh manager to confirm persistence via independent read-back.
-    let mut verifier = BootMetadataManager::new(
-        PICO2W_FLASH_LAYOUT.meta_a_offset,
-        PICO2W_FLASH_LAYOUT.meta_b_offset,
-    );
-    let readback = verifier.load(flash)?;
-    if readback.seq != committed.seq {
-        return Err(BootError::MetadataUnrecoverable);
+    match ApplicationConfirmation::submit_confirmation(
+        flash,
+        &staging,
+        trial_slot,
+        header.image_size,
+        header.sha256,
+    ) {
+        Ok(_req) => {
+            info!(
+                "Local health checks passed; submitted ConfirmTrial for {} and resetting",
+                trial_slot
+            );
+            let _ = console.log_line(format_args!(
+                "[app] Local health checks passed; confirming TRIAL for {trial_slot:?} via reset"
+            ));
+            let _ = console.flush();
+            sys.request_reset();
+        }
+        Err(err) => {
+            error!("Failed submitting ConfirmTrial request: {}", err);
+        }
     }
-
-    Ok((recovered.seq, readback.seq))
 }
 
 /// Verifies `CryptoPort` across 0, 3, 55, 56, and 128-byte boundaries while
@@ -144,7 +198,11 @@ async fn run_crypto_selftest<C: CryptoPort>(crypto: &mut C) -> Result<(), Crypto
             );
             return Err(CryptoError::DigestMismatch);
         }
-        trace!("SHA-256 vector {=str} ({=usize} B) verified", label, input.len());
+        trace!(
+            "SHA-256 vector {=str} ({=usize} B) verified",
+            label,
+            input.len()
+        );
     }
 
     Ok(())

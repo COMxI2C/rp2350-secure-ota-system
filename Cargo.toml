@@ -5,8 +5,10 @@ members = [
     "crates/boot-core",
     "crates/update-core",
     "crates/platform-rp2350",
+    "firmware/bootloader",
     "firmware/application",
 ]
+exclude = ["tools/firmware-signer"]
 resolver = "3"
 
 [workspace.package]
@@ -37,6 +39,7 @@ embassy-rp = { version = "0.9.0", features = [
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
 defmt = "1.0.1"
 defmt-rtt = "1.1.0"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 
 [profile.release]
 # Keep DWARF debug symbols for SWD/probe-rs inspection; stripped before flashing to target flash.

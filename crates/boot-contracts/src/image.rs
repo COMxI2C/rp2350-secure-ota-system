@@ -33,7 +33,6 @@ pub struct SemVer {
     pub major: u16,
     pub minor: u16,
     pub patch: u16,
-    pub _reserved: u16,
 }
 
 impl SemVer {
@@ -43,7 +42,6 @@ impl SemVer {
             major,
             minor,
             patch,
-            _reserved: 0,
         }
     }
 }
@@ -52,6 +50,7 @@ impl SemVer {
 ///
 /// Layout is `#[repr(C)]` with natural 4-byte alignment (128 bytes total) so
 /// persistent flash representation never depends on Rust struct reordering.
+/// Bytes `0..64` are authenticated by the ECDSA P-256 signature in `64..128`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageHeader {
@@ -61,13 +60,14 @@ pub struct ImageHeader {
     pub image_size: u32,
     pub load_addr: u32,
     pub version: SemVer,
+    pub public_key_id: u16,
     pub security_version: u32,
     pub target_id: u32,
     pub sha256: [u8; 32],
     pub signature: [u8; 64],
 }
 
-const _: () = assert!(core::mem::size_of::<SemVer>() == 8);
+const _: () = assert!(core::mem::size_of::<SemVer>() == 6);
 const _: () = assert!(core::mem::size_of::<ImageHeader>() == 128);
 const _: () = assert!(core::mem::align_of::<ImageHeader>() == 4);
 
@@ -98,7 +98,7 @@ impl ImageHeader {
         buf[16..18].copy_from_slice(&self.version.major.to_le_bytes());
         buf[18..20].copy_from_slice(&self.version.minor.to_le_bytes());
         buf[20..22].copy_from_slice(&self.version.patch.to_le_bytes());
-        buf[22..24].copy_from_slice(&self.version._reserved.to_le_bytes());
+        buf[22..24].copy_from_slice(&self.public_key_id.to_le_bytes());
         buf[24..28].copy_from_slice(&self.security_version.to_le_bytes());
         buf[28..32].copy_from_slice(&self.target_id.to_le_bytes());
         buf[32..64].copy_from_slice(&self.sha256);
@@ -123,8 +123,8 @@ impl ImageHeader {
                 major: u16::from_le_bytes([buf[16], buf[17]]),
                 minor: u16::from_le_bytes([buf[18], buf[19]]),
                 patch: u16::from_le_bytes([buf[20], buf[21]]),
-                _reserved: u16::from_le_bytes([buf[22], buf[23]]),
             },
+            public_key_id: u16::from_le_bytes([buf[22], buf[23]]),
             security_version: u32::from_le_bytes([buf[24], buf[25], buf[26], buf[27]]),
             target_id: u32::from_le_bytes([buf[28], buf[29], buf[30], buf[31]]),
             sha256,
@@ -332,8 +332,9 @@ mod tests {
             header_version: IMAGE_HEADER_VERSION,
             flags: 0,
             image_size: 4096,
-            load_addr: 0x1004_0000,
+            load_addr: 0x1004_0080,
             version: SemVer::new(0, 2, 0),
+            public_key_id: 1,
             security_version: 1,
             target_id,
             sha256: [0xAA; 32],

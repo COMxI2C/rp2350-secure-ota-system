@@ -211,6 +211,7 @@ fn build_framed_image(payload: &[u8], tamper_signature: bool) -> Vec<u8> {
         image_size: payload.len() as u32,
         load_addr: 0x1008_0000,
         version: SemVer::new(1, 2, 0),
+        public_key_id: 1,
         security_version: 2,
         target_id: TARGET_ID,
         sha256: payload_sha,

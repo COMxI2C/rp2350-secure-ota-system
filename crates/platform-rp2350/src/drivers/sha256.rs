@@ -273,11 +273,11 @@ impl CryptoPort for Sha256<Enabled> {
 
     fn verify_ecdsa_p256(
         &mut self,
-        _public_key: &[u8],
-        _digest: &[u8; 32],
-        _signature: &[u8; 64],
+        public_key: &[u8],
+        digest: &[u8; 32],
+        signature: &[u8; 64],
     ) -> Result<(), CryptoError> {
-        Err(CryptoError::Unsupported)
+        crate::drivers::ecdsa::verify_p256_prehash(public_key, digest, signature)
     }
 }
 

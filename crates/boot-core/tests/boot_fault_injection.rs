@@ -26,6 +26,9 @@ const TEST_LAYOUT: FlashLayout = FlashLayout {
 
 const TEST_POLICY: BootPolicy = BootPolicy {
     expected_target_id: 0x2350_0001,
+    expected_public_key_id: 1,
+    slot_a_load_addr: 0x1004_0000,
+    slot_b_load_addr: 0x1008_0000,
     max_trial_attempts: 3,
     trial_watchdog_ms: 5000,
 };
@@ -213,6 +216,7 @@ fn build_signed_header(payload: &[u8], sec_ver: u32, patch: u16, load_addr: u32)
         image_size: payload.len() as u32,
         load_addr,
         version: SemVer::new(1, 0, patch),
+        public_key_id: TEST_POLICY.expected_public_key_id,
         security_version: sec_ver,
         target_id: TEST_POLICY.expected_target_id,
         sha256: payload_sha,
@@ -550,4 +554,56 @@ fn enters_recovery_when_metadata_corrupted_or_hardware_recovery_asserted() {
         mgr.evaluate_boot(&mut flash, &mut crypto, &mut sys).unwrap(),
         BootOutcome::RecoveryRequired(RecoveryReason::MetadataUnrecoverable)
     );
+}
+
+#[test]
+fn rejects_slot_load_address_and_public_key_id_mismatches() {
+    let (mut flash, mgr) = setup_confirmed_slot_a();
+    let mut crypto = MockCrypto;
+    let mut sys = MockSystem::new();
+
+    // Valid image linked for SlotA (`0x1004_0000`) staged mistakenly into SlotB (`0x1008_0000`).
+    let payload = [0x33u8; 200];
+    let hdr_wrong_slot = build_signed_header(&payload, 2, 1, 0x1004_0000);
+    flash.install_image(SlotId::SlotB, &hdr_wrong_slot, &payload);
+    flash.write_raw_request(&UpdateRequest::activate_candidate(
+        SlotId::SlotB,
+        hdr_wrong_slot.image_size,
+        hdr_wrong_slot.sha256,
+    ));
+
+    let outcome = mgr.evaluate_boot(&mut flash, &mut crypto, &mut sys).unwrap();
+    match outcome {
+        BootOutcome::Boot(target) => assert_eq!(target.slot, SlotId::SlotA),
+        other => panic!("expected SlotA fallback, got {other:?}"),
+    }
+
+    // Mismatched `public_key_id` re-signed under wrong key id must also be rejected.
+    let mut hdr_wrong_key = ImageHeader {
+        magic: IMAGE_HEADER_MAGIC,
+        header_version: IMAGE_HEADER_VERSION,
+        flags: 0,
+        image_size: payload.len() as u32,
+        load_addr: 0x1008_0000,
+        version: SemVer::new(1, 0, 2),
+        public_key_id: 99,
+        security_version: 2,
+        target_id: TEST_POLICY.expected_target_id,
+        sha256: crypto.sha256(&payload).unwrap(),
+        signature: [0; 64],
+    };
+    let digest = crypto.sha256(&hdr_wrong_key.signed_prefix_bytes()).unwrap();
+    hdr_wrong_key.signature = sign_digest(&TEST_PUBKEY, &digest);
+    flash.install_image(SlotId::SlotB, &hdr_wrong_key, &payload);
+    flash.write_raw_request(&UpdateRequest::activate_candidate(
+        SlotId::SlotB,
+        hdr_wrong_key.image_size,
+        hdr_wrong_key.sha256,
+    ));
+
+    let outcome = mgr.evaluate_boot(&mut flash, &mut crypto, &mut sys).unwrap();
+    match outcome {
+        BootOutcome::Boot(target) => assert_eq!(target.slot, SlotId::SlotA),
+        other => panic!("expected SlotA fallback, got {other:?}"),
+    }
 }

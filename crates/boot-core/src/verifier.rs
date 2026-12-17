@@ -43,6 +43,11 @@ impl BootVerification {
         let header = ImageHeader::from_bytes(&raw_header);
 
         header.validate_structure(policy.expected_target_id)?;
+        if header.public_key_id != policy.expected_public_key_id
+            || header.load_addr != policy.expected_load_addr(slot)
+        {
+            return Err(BootError::InvalidImageHeader);
+        }
 
         let max_payload = layout
             .slot_size

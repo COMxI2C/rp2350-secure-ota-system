@@ -1,7 +1,13 @@
 # Rust / Cargo
 /target
+tools/*/target/
 /.agents
 **/*.rs.bk
+
+# Host-generated signing keys and packaged OTA artifacts
+.keys/
+*.key
+*.ota.bin
 
 # Private full engineering design & personal engineering standards (kept local or in a separate private repo)
 # Public repository tracks only the public summary PDF, public ADRs, and architecture overview.
