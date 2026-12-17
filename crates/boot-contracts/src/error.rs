@@ -1,5 +1,13 @@
-//! Explicit error taxonomy for boot, storage, cryptography, transport, and
-//! system control across the Trusted Boot Domain and OTA Middleware.
+//! ============================================================================
+//! File:        crates/boot-contracts/src/error.rs
+//! Module:      boot_contracts::error
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: Explicit error taxonomy for boot, storage, cryptography,
+//!              transport, and system control across trust domains.
+//! Notes:       Separates recoverable faults from fatal faults (`ErrorSeverity`).
+//! ============================================================================
 
 /// Severity classification separating recoverable failures from fatal faults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

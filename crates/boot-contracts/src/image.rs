@@ -1,5 +1,13 @@
-//! Canonical `#[repr(C)]` image header, untrusted handoff descriptor, and
-//! compile-time typestate wrappers for candidate evaluation.
+//! ============================================================================
+//! File:        crates/boot-contracts/src/image.rs
+//! Module:      boot_contracts::image
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: Canonical `#[repr(C)]` image header, untrusted handoff
+//!              descriptor, little-endian codecs, and verification typestate.
+//! Notes:       Uses sealed zero-cost markers (`Unverified`, `BootEligible`).
+//! ============================================================================
 
 use core::marker::PhantomData;
 
@@ -8,10 +16,14 @@ use crate::lifecycle::SlotId;
 
 /// ASCII `"RPOT"` magic identifying a canonical OTA firmware image header.
 pub const IMAGE_HEADER_MAGIC: u32 = 0x5250_4F54;
+/// Serialized byte size of [`ImageHeader`].
+pub const IMAGE_HEADER_SIZE: usize = 128;
 /// Current canonical image header format version.
 pub const IMAGE_HEADER_VERSION: u16 = 1;
 /// ASCII `"UPRQ"` magic identifying an untrusted application update request.
 pub const UPDATE_REQUEST_MAGIC: u32 = 0x5550_5251;
+/// Serialized byte size of [`UpdateRequest`].
+pub const UPDATE_REQUEST_SIZE: usize = 44;
 
 /// Semantic version carried in persistent image metadata.
 #[repr(C)]
@@ -74,6 +86,71 @@ impl ImageHeader {
         }
         Ok(())
     }
+
+    /// Serializes this header into canonical little-endian wire/flash bytes.
+    pub fn to_bytes(&self) -> [u8; IMAGE_HEADER_SIZE] {
+        let mut buf = [0u8; IMAGE_HEADER_SIZE];
+        buf[0..4].copy_from_slice(&self.magic.to_le_bytes());
+        buf[4..6].copy_from_slice(&self.header_version.to_le_bytes());
+        buf[6..8].copy_from_slice(&self.flags.to_le_bytes());
+        buf[8..12].copy_from_slice(&self.image_size.to_le_bytes());
+        buf[12..16].copy_from_slice(&self.load_addr.to_le_bytes());
+        buf[16..18].copy_from_slice(&self.version.major.to_le_bytes());
+        buf[18..20].copy_from_slice(&self.version.minor.to_le_bytes());
+        buf[20..22].copy_from_slice(&self.version.patch.to_le_bytes());
+        buf[22..24].copy_from_slice(&self.version._reserved.to_le_bytes());
+        buf[24..28].copy_from_slice(&self.security_version.to_le_bytes());
+        buf[28..32].copy_from_slice(&self.target_id.to_le_bytes());
+        buf[32..64].copy_from_slice(&self.sha256);
+        buf[64..128].copy_from_slice(&self.signature);
+        buf
+    }
+
+    /// Parses a header from canonical little-endian bytes without `unsafe`.
+    pub fn from_bytes(buf: &[u8; IMAGE_HEADER_SIZE]) -> Self {
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(&buf[32..64]);
+        let mut signature = [0u8; 64];
+        signature.copy_from_slice(&buf[64..128]);
+
+        Self {
+            magic: u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            header_version: u16::from_le_bytes([buf[4], buf[5]]),
+            flags: u16::from_le_bytes([buf[6], buf[7]]),
+            image_size: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
+            load_addr: u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]),
+            version: SemVer {
+                major: u16::from_le_bytes([buf[16], buf[17]]),
+                minor: u16::from_le_bytes([buf[18], buf[19]]),
+                patch: u16::from_le_bytes([buf[20], buf[21]]),
+                _reserved: u16::from_le_bytes([buf[22], buf[23]]),
+            },
+            security_version: u32::from_le_bytes([buf[24], buf[25], buf[26], buf[27]]),
+            target_id: u32::from_le_bytes([buf[28], buf[29], buf[30], buf[31]]),
+            sha256,
+            signature,
+        }
+    }
+
+    /// Returns the authenticated header prefix bytes (`0..64`, excluding `signature`)
+    /// bound by the cryptographic signature alongside the image payload.
+    pub fn signed_prefix_bytes(&self) -> [u8; 64] {
+        let full = self.to_bytes();
+        let mut prefix = [0u8; 64];
+        prefix.copy_from_slice(&full[0..64]);
+        prefix
+    }
+}
+
+/// Purpose encoded in an untrusted [`UpdateRequest`] handoff record.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum UpdateRequestKind {
+    /// Request boot evaluation and trial activation of a newly staged slot.
+    ActivateCandidate = 1,
+    /// Report application health during an active `TRIAL` to request confirmation.
+    ConfirmTrial = 2,
 }
 
 /// Untrusted update handoff descriptor written by the Application Environment.
@@ -85,9 +162,10 @@ impl ImageHeader {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct UpdateRequest {
     pub magic: u32,
+    pub kind: u8,
     pub target_slot: u8,
     pub consumed: u8,
-    pub _reserved: u16,
+    pub _reserved: u8,
     pub image_size: u32,
     pub expected_sha256: [u8; 32],
 }
@@ -96,10 +174,15 @@ const _: () = assert!(core::mem::size_of::<UpdateRequest>() == 44);
 const _: () = assert!(core::mem::align_of::<UpdateRequest>() == 4);
 
 impl UpdateRequest {
-    /// Constructs a pending update request descriptor for `slot`.
-    pub const fn new(slot: SlotId, image_size: u32, expected_sha256: [u8; 32]) -> Self {
+    /// Constructs a pending candidate activation request for `slot`.
+    pub const fn activate_candidate(
+        slot: SlotId,
+        image_size: u32,
+        expected_sha256: [u8; 32],
+    ) -> Self {
         Self {
             magic: UPDATE_REQUEST_MAGIC,
+            kind: UpdateRequestKind::ActivateCandidate as u8,
             target_slot: slot as u8,
             consumed: 0,
             _reserved: 0,
@@ -108,15 +191,62 @@ impl UpdateRequest {
         }
     }
 
-    /// Parses the target slot if the descriptor is well-formed and unconsumed.
-    pub const fn pending_slot(&self) -> Option<SlotId> {
+    /// Constructs a pending trial confirmation request for the running `slot`.
+    pub const fn confirm_trial(slot: SlotId, image_size: u32, expected_sha256: [u8; 32]) -> Self {
+        Self {
+            magic: UPDATE_REQUEST_MAGIC,
+            kind: UpdateRequestKind::ConfirmTrial as u8,
+            target_slot: slot as u8,
+            consumed: 0,
+            _reserved: 0,
+            image_size,
+            expected_sha256,
+        }
+    }
+
+    /// Parses `(kind, slot)` if the descriptor is well-formed and unconsumed.
+    pub const fn parse_pending(&self) -> Option<(UpdateRequestKind, SlotId)> {
         if self.magic != UPDATE_REQUEST_MAGIC || self.consumed != 0 || self.image_size == 0 {
             return None;
         }
-        match self.target_slot {
-            0 => Some(SlotId::SlotA),
-            1 => Some(SlotId::SlotB),
-            _ => None,
+        let kind = match self.kind {
+            1 => UpdateRequestKind::ActivateCandidate,
+            2 => UpdateRequestKind::ConfirmTrial,
+            _ => return None,
+        };
+        let slot = match self.target_slot {
+            0 => SlotId::SlotA,
+            1 => SlotId::SlotB,
+            _ => return None,
+        };
+        Some((kind, slot))
+    }
+
+    /// Serializes this descriptor into canonical little-endian bytes.
+    pub fn to_bytes(&self) -> [u8; UPDATE_REQUEST_SIZE] {
+        let mut buf = [0u8; UPDATE_REQUEST_SIZE];
+        buf[0..4].copy_from_slice(&self.magic.to_le_bytes());
+        buf[4] = self.kind;
+        buf[5] = self.target_slot;
+        buf[6] = self.consumed;
+        buf[7] = self._reserved;
+        buf[8..12].copy_from_slice(&self.image_size.to_le_bytes());
+        buf[12..44].copy_from_slice(&self.expected_sha256);
+        buf
+    }
+
+    /// Parses a descriptor from canonical little-endian bytes without `unsafe`.
+    pub fn from_bytes(buf: &[u8; UPDATE_REQUEST_SIZE]) -> Self {
+        let mut expected_sha256 = [0u8; 32];
+        expected_sha256.copy_from_slice(&buf[12..44]);
+        Self {
+            magic: u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
+            kind: buf[4],
+            target_slot: buf[5],
+            consumed: buf[6],
+            _reserved: buf[7],
+            image_size: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
+            expected_sha256,
         }
     }
 }
@@ -126,9 +256,11 @@ mod sealed {
 }
 
 /// Zero-sized typestate marker: candidate has not passed independent verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unverified;
 /// Zero-sized typestate marker: candidate passed integrity, signature, and
 /// anti-rollback verification in the Trusted Boot Domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootEligible;
 
 impl sealed::Sealed for Unverified {}
@@ -228,15 +360,28 @@ mod tests {
 
     #[test]
     fn update_request_rejects_consumed_or_unknown_slot() {
-        let mut req = UpdateRequest::new(SlotId::SlotB, 8192, [0x11; 32]);
-        assert_eq!(req.pending_slot(), Some(SlotId::SlotB));
+        let mut req = UpdateRequest::activate_candidate(SlotId::SlotB, 8192, [0x11; 32]);
+        assert_eq!(
+            req.parse_pending(),
+            Some((UpdateRequestKind::ActivateCandidate, SlotId::SlotB))
+        );
+
+        let confirm = UpdateRequest::confirm_trial(SlotId::SlotA, 4096, [0x22; 32]);
+        assert_eq!(
+            confirm.parse_pending(),
+            Some((UpdateRequestKind::ConfirmTrial, SlotId::SlotA))
+        );
 
         req.consumed = 1;
-        assert_eq!(req.pending_slot(), None);
+        assert_eq!(req.parse_pending(), None);
 
         req.consumed = 0;
         req.target_slot = 7;
-        assert_eq!(req.pending_slot(), None);
+        assert_eq!(req.parse_pending(), None);
+
+        req.target_slot = 1;
+        req.kind = 9;
+        assert_eq!(req.parse_pending(), None);
     }
 
     #[test]

@@ -1,5 +1,13 @@
-//! Explicit lifecycle state definitions for the Application OTA Middleware
-//! and the Trusted Boot Domain.
+//! ============================================================================
+//! File:        crates/boot-contracts/src/lifecycle.rs
+//! Module:      boot_contracts::lifecycle
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: Explicit lifecycle state enums and transition guards for the
+//!              Application OTA Middleware and Trusted Boot Domain.
+//! Notes:       State names align with the TDS dual-state update lifecycle.
+//! ============================================================================
 
 /// Logical firmware slot identifier for A/B image management.
 #[repr(u8)]

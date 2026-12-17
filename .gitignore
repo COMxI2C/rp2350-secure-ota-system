@@ -1,5 +1,6 @@
 # Rust / Cargo
 /target
+/.agents
 **/*.rs.bk
 
 # Private full engineering design & personal engineering standards (kept local or in a separate private repo)

@@ -1,11 +1,15 @@
 #![cfg_attr(not(test), no_std)]
 
-//! Platform-independent service port traits decoupling core OTA and boot logic
-//! from microcontroller drivers and host test mocks.
-//!
-//! Uses a hybrid execution contract (`ARCH-ADR-01`): synchronous ports for
-//! flash, cryptography, and system control (shared with the synchronous Stage 2
-//! bootloader), and an asynchronous port for OTA payload transport.
+//! ============================================================================
+//! File:        crates/system-ports/src/lib.rs
+//! Module:      system_ports
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: Platform-independent trait boundaries decoupling core domain
+//!              logic from silicon drivers and host simulation doubles.
+//! Notes:       Follows ADR-002 hybrid sync/async port design (ARCH-ADR-01).
+//! ============================================================================
 
 pub mod crypto;
 pub mod flash;

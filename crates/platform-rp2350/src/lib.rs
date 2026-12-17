@@ -1,8 +1,13 @@
 #![no_std]
 
-//! Hardware platform support for the Raspberry Pi RP2350.
-//!
-//! This crate contains platform-specific drivers and hardware interfaces
-//! used by the firmware application.
+//! ============================================================================
+//! File:        crates/platform-rp2350/src/lib.rs
+//! Module:      platform_rp2350
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: RP2350A hardware platform drivers and `system-ports` adapters.
+//! Notes:       Single HAL stack (`embassy-rp` + `embassy_rp::pac`).
+//! ============================================================================
 
 pub mod drivers;

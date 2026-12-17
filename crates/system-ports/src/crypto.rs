@@ -1,4 +1,13 @@
-//! Cryptographic digest and signature verification port contracts.
+//! ============================================================================
+//! File:        crates/system-ports/src/crypto.rs
+//! Module:      system_ports::crypto
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: Cryptographic SHA-256 streaming and ECDSA P-256 signature
+//!              verification port traits (`CryptoPort`, `Sha256Session`).
+//! Notes:       Enforces exclusive session borrowing via `&mut self` lifetimes.
+//! ============================================================================
 
 use boot_contracts::CryptoError;
 

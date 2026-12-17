@@ -1,5 +1,13 @@
-//! User application task demonstrating independent execution alongside the
-//! pluggable OTA middleware service.
+//! ============================================================================
+//! File:        firmware/application/src/app.rs
+//! Module:      rp2350_ota_application::app
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: Reference user application task (100 ms status LED on PIN_6)
+//!              isolated from OTA update logic.
+//! Notes:       Demonstrates non-blocking coexistence with `ota_service_task`.
+//! ============================================================================
 
 use defmt::{info, trace};
 use embassy_rp::gpio::Output;

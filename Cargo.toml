@@ -2,6 +2,8 @@
 members = [
     "crates/boot-contracts",
     "crates/system-ports",
+    "crates/boot-core",
+    "crates/update-core",
     "crates/platform-rp2350",
     "firmware/application",
 ]

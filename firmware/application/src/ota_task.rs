@@ -1,7 +1,13 @@
-//! Pluggable OTA service task running cooperatively alongside user tasks.
-//!
-//! In Phase 2 this task validates `system_ports::CryptoPort` across padding
-//! boundaries using non-blocking chunked yields (`embassy_futures::yield_now`).
+//! ============================================================================
+//! File:        firmware/application/src/ota_task.rs
+//! Module:      rp2350_ota_application::ota_task
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: Pluggable cooperative Embassy task hosting the OTA service
+//!              and `CryptoPort` hardware self-test.
+//! Notes:       Yields between 16-byte hashing chunks so user tasks run smoothly.
+//! ============================================================================
 
 use boot_contracts::{CryptoError, UpdateOpState};
 use defmt::{debug, error, info, trace, warn};

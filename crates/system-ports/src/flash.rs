@@ -1,4 +1,13 @@
-//! Non-volatile storage port contract and geometry validation helpers.
+//! ============================================================================
+//! File:        crates/system-ports/src/flash.rs
+//! Module:      system_ports::flash
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: Non-volatile storage port contract (`FlashPort`) and flash
+//!              geometry alignment/bounds validation helpers (`FlashGeometry`).
+//! Notes:       Implementations own target XIP safety during erase/program.
+//! ============================================================================
 
 use boot_contracts::StorageError;
 

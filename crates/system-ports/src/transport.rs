@@ -1,4 +1,12 @@
-//! Asynchronous OTA payload transport port contract.
+//! ============================================================================
+//! File:        crates/system-ports/src/transport.rs
+//! Module:      system_ports::transport
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: Asynchronous OTA payload transport trait (`TransportPort`).
+//! Notes:       Decouples `update-core` from Wi-Fi, UART, USB, or host mocks.
+//! ============================================================================
 
 use boot_contracts::TransportError;
 

@@ -1,7 +1,16 @@
 #![no_std]
 #![no_main]
 
-//! RP2350 secure OTA firmware application entry point.
+//! ============================================================================
+//! File:        firmware/application/src/main.rs
+//! Module:      rp2350_ota_application
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: RP2350A reference application entry point spawning the user
+//!              workload alongside the cooperative OTA middleware task.
+//! Notes:       Includes RP2350 BootROM `IMAGE_DEF` and `picotool` binary info.
+//! ============================================================================
 
 use defmt::{debug, error, info};
 use embassy_executor::Spawner;

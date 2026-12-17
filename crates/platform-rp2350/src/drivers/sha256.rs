@@ -1,6 +1,14 @@
-//! RP2350 hardware SHA-256 driver with atomic singleton ownership, typestate
-//! initialization, bounded hardware polling, and `system_ports::CryptoPort`
-//! integration.
+//! ============================================================================
+//! File:        crates/platform-rp2350/src/drivers/sha256.rs
+//! Module:      platform_rp2350::drivers::sha256
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: RP2350 hardware SHA-256 driver with atomic singleton
+//!              ownership, sealed typestate, and `CryptoPort` implementation.
+//! Notes:       Uses `critical_section` around shared `RESETS` access and
+//!              bounded hardware polling loops.
+//! ============================================================================
 
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, Ordering};

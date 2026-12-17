@@ -1,4 +1,13 @@
-//! System control, reset diagnostics, watchdog, and recovery input ports.
+//! ============================================================================
+//! File:        crates/system-ports/src/system.rs
+//! Module:      system_ports::system
+//! Author:      Carlos Daniel Perdomo Vela
+//! Date:        2026-12-16
+//! Version:     0.2.0
+//! Description: System control, advisory reset diagnostics, watchdog, and
+//!              hardware recovery input port (`SystemControlPort`).
+//! Notes:       Reset causes are advisory and never grant boot authority.
+//! ============================================================================
 
 use boot_contracts::SystemError;
 
