@@ -1,1 +1,27 @@
+# Rust / Cargo
 /target
+**/*.rs.bk
+
+# Private full engineering design & personal engineering standards (kept local or in a separate private repo)
+# Public repository tracks only the public summary PDF, public ADRs, and architecture overview.
+docs/tds/
+docs/private/
+ENGINEERING_STANDARDS.md
+
+# LaTeX build artifacts (defense in depth)
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+*.bbl
+*.blg
+*.lof
+*.lot
+
+# OS / Editor
+.DS_Store
+*.swp
+*~
