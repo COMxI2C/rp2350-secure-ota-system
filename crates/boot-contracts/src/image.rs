@@ -1,0 +1,252 @@
+//! Canonical `#[repr(C)]` image header, untrusted handoff descriptor, and
+//! compile-time typestate wrappers for candidate evaluation.
+
+use core::marker::PhantomData;
+
+use crate::error::BootError;
+use crate::lifecycle::SlotId;
+
+/// ASCII `"RPOT"` magic identifying a canonical OTA firmware image header.
+pub const IMAGE_HEADER_MAGIC: u32 = 0x5250_4F54;
+/// Current canonical image header format version.
+pub const IMAGE_HEADER_VERSION: u16 = 1;
+/// ASCII `"UPRQ"` magic identifying an untrusted application update request.
+pub const UPDATE_REQUEST_MAGIC: u32 = 0x5550_5251;
+
+/// Semantic version carried in persistent image metadata.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct SemVer {
+    pub major: u16,
+    pub minor: u16,
+    pub patch: u16,
+    pub _reserved: u16,
+}
+
+impl SemVer {
+    /// Creates a new semantic version record.
+    pub const fn new(major: u16, minor: u16, patch: u16) -> Self {
+        Self {
+            major,
+            minor,
+            patch,
+            _reserved: 0,
+        }
+    }
+}
+
+/// Canonical fixed-size image header stored alongside firmware images.
+///
+/// Layout is `#[repr(C)]` with natural 4-byte alignment (128 bytes total) so
+/// persistent flash representation never depends on Rust struct reordering.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageHeader {
+    pub magic: u32,
+    pub header_version: u16,
+    pub flags: u16,
+    pub image_size: u32,
+    pub load_addr: u32,
+    pub version: SemVer,
+    pub security_version: u32,
+    pub target_id: u32,
+    pub sha256: [u8; 32],
+    pub signature: [u8; 64],
+}
+
+const _: () = assert!(core::mem::size_of::<SemVer>() == 8);
+const _: () = assert!(core::mem::size_of::<ImageHeader>() == 128);
+const _: () = assert!(core::mem::align_of::<ImageHeader>() == 4);
+
+impl ImageHeader {
+    /// Performs structural sanity checks on header magic, format version,
+    /// non-zero payload length, and target compatibility.
+    ///
+    /// Passing structural validation does **not** establish integrity,
+    /// authenticity, or anti-rollback eligibility.
+    pub const fn validate_structure(&self, expected_target_id: u32) -> Result<(), BootError> {
+        if self.magic != IMAGE_HEADER_MAGIC || self.header_version != IMAGE_HEADER_VERSION {
+            return Err(BootError::InvalidImageHeader);
+        }
+        if self.image_size == 0 || self.target_id != expected_target_id {
+            return Err(BootError::InvalidImageHeader);
+        }
+        Ok(())
+    }
+}
+
+/// Untrusted update handoff descriptor written by the Application Environment.
+///
+/// The Trusted Boot Domain treats all fields in this record as untrusted input
+/// and must independently verify the referenced candidate image before boot.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct UpdateRequest {
+    pub magic: u32,
+    pub target_slot: u8,
+    pub consumed: u8,
+    pub _reserved: u16,
+    pub image_size: u32,
+    pub expected_sha256: [u8; 32],
+}
+
+const _: () = assert!(core::mem::size_of::<UpdateRequest>() == 44);
+const _: () = assert!(core::mem::align_of::<UpdateRequest>() == 4);
+
+impl UpdateRequest {
+    /// Constructs a pending update request descriptor for `slot`.
+    pub const fn new(slot: SlotId, image_size: u32, expected_sha256: [u8; 32]) -> Self {
+        Self {
+            magic: UPDATE_REQUEST_MAGIC,
+            target_slot: slot as u8,
+            consumed: 0,
+            _reserved: 0,
+            image_size,
+            expected_sha256,
+        }
+    }
+
+    /// Parses the target slot if the descriptor is well-formed and unconsumed.
+    pub const fn pending_slot(&self) -> Option<SlotId> {
+        if self.magic != UPDATE_REQUEST_MAGIC || self.consumed != 0 || self.image_size == 0 {
+            return None;
+        }
+        match self.target_slot {
+            0 => Some(SlotId::SlotA),
+            1 => Some(SlotId::SlotB),
+            _ => None,
+        }
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// Zero-sized typestate marker: candidate has not passed independent verification.
+pub struct Unverified;
+/// Zero-sized typestate marker: candidate passed integrity, signature, and
+/// anti-rollback verification in the Trusted Boot Domain.
+pub struct BootEligible;
+
+impl sealed::Sealed for Unverified {}
+impl sealed::Sealed for BootEligible {}
+
+/// Sealed trait restricting candidate image typestate markers.
+pub trait ImageTrustMarker: sealed::Sealed {}
+impl ImageTrustMarker for Unverified {}
+impl ImageTrustMarker for BootEligible {}
+
+/// Zero-cost typestate handle preventing unverified candidates from being
+/// passed to boot handoff APIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CandidateImage<State: ImageTrustMarker> {
+    slot: SlotId,
+    header: ImageHeader,
+    _state: PhantomData<State>,
+}
+
+impl CandidateImage<Unverified> {
+    /// Wraps a candidate read from staging or flash before verification.
+    pub const fn new_unverified(slot: SlotId, header: ImageHeader) -> Self {
+        Self {
+            slot,
+            header,
+            _state: PhantomData,
+        }
+    }
+
+    /// Returns the slot holding this unverified candidate.
+    pub const fn slot(&self) -> SlotId {
+        self.slot
+    }
+
+    /// Returns the unverified header for independent verification.
+    pub const fn header(&self) -> &ImageHeader {
+        &self.header
+    }
+
+    /// Promotes a candidate to [`BootEligible`] once verification passes.
+    pub const fn mark_boot_eligible(self) -> CandidateImage<BootEligible> {
+        CandidateImage {
+            slot: self.slot,
+            header: self.header,
+            _state: PhantomData,
+        }
+    }
+}
+
+impl CandidateImage<BootEligible> {
+    /// Returns the verified boot target slot.
+    pub const fn slot(&self) -> SlotId {
+        self.slot
+    }
+
+    /// Returns the verified image header.
+    pub const fn header(&self) -> &ImageHeader {
+        &self.header
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_header(target_id: u32) -> ImageHeader {
+        ImageHeader {
+            magic: IMAGE_HEADER_MAGIC,
+            header_version: IMAGE_HEADER_VERSION,
+            flags: 0,
+            image_size: 4096,
+            load_addr: 0x1004_0000,
+            version: SemVer::new(0, 2, 0),
+            security_version: 1,
+            target_id,
+            sha256: [0xAA; 32],
+            signature: [0x55; 64],
+        }
+    }
+
+    #[test]
+    fn image_header_validation_checks_magic_size_and_target() {
+        let valid = sample_header(0x2350_0001);
+        assert_eq!(valid.validate_structure(0x2350_0001), Ok(()));
+        assert_eq!(
+            valid.validate_structure(0x2350_0002),
+            Err(BootError::InvalidImageHeader)
+        );
+
+        let mut zero_size = valid;
+        zero_size.image_size = 0;
+        assert_eq!(
+            zero_size.validate_structure(0x2350_0001),
+            Err(BootError::InvalidImageHeader)
+        );
+    }
+
+    #[test]
+    fn update_request_rejects_consumed_or_unknown_slot() {
+        let mut req = UpdateRequest::new(SlotId::SlotB, 8192, [0x11; 32]);
+        assert_eq!(req.pending_slot(), Some(SlotId::SlotB));
+
+        req.consumed = 1;
+        assert_eq!(req.pending_slot(), None);
+
+        req.consumed = 0;
+        req.target_slot = 7;
+        assert_eq!(req.pending_slot(), None);
+    }
+
+    #[test]
+    fn candidate_typestate_is_zero_cost_wrapper() {
+        assert_eq!(
+            core::mem::size_of::<CandidateImage<Unverified>>(),
+            core::mem::size_of::<CandidateImage<BootEligible>>()
+        );
+        let unverified = CandidateImage::new_unverified(SlotId::SlotA, sample_header(1));
+        let eligible = unverified.mark_boot_eligible();
+        assert_eq!(eligible.slot(), SlotId::SlotA);
+    }
+}

@@ -3,16 +3,18 @@
 
 //! RP2350 secure OTA firmware application entry point.
 
-use defmt::{debug, info};
+use defmt::{debug, error, info};
 use embassy_executor::Spawner;
 use embassy_rp as hal;
 use embassy_rp::block::ImageDef;
 use embassy_rp::gpio::{Level, Output};
+use platform_rp2350::drivers::sha256::Sha256;
 
-use {panic_probe as _};
 use defmt_rtt as _;
+use panic_probe as _;
 
 mod app;
+mod ota_task;
 
 /// Tell the RP2350 Boot ROM that this is a secure executable.
 #[unsafe(link_section = ".start_block")]
@@ -20,18 +22,31 @@ mod app;
 pub static IMAGE_DEF: ImageDef = hal::block::ImageDef::secure_exe();
 
 #[embassy_executor::main]
-async fn main(_spawner: Spawner) {
+async fn main(spawner: Spawner) {
     info!(
         "Booting rp2350-ota-application v{=str}",
         env!("CARGO_PKG_VERSION")
     );
 
     let peripherals = hal::init(Default::default());
-    debug!("HAL initialized; configuring status LED on PIN_6");
+    debug!("HAL initialized; spawning user application task on PIN_6");
 
     let status_led = Output::new(peripherals.PIN_6, Level::Low);
+    spawner.must_spawn(app::blinky_task(status_led));
 
-    app::run(status_led).await;
+    // Pluggable OTA service: acquires exclusive hardware SHA-256 ownership.
+    match Sha256::take().and_then(Sha256::enable) {
+        Ok(sha256) => {
+            debug!("Spawning cooperative OTA service task");
+            spawner.must_spawn(ota_task::ota_service_task(sha256));
+        }
+        Err(err) => {
+            error!(
+                "Failed to initialize SHA-256 for OTA service ({}); continuing user app only",
+                err
+            );
+        }
+    }
 }
 
 /// Program metadata exposed through picotool.
