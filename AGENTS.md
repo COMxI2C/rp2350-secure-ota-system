@@ -82,6 +82,7 @@ If hardware constraints, Rust/Embassy ergonomics, or testing uncover a necessary
 - **Single HAL Stack (RP2350 / Pico 2 W):** Use `embassy-rp` (HAL), `embassy_rp::pac` (PAC, only where HAL coverage is absent), and `cyw43` / `embassy-net` (wireless/networking). Never mix `rp235x-hal` or external `rp-rs` BSPs into the same binary; keep board wiring and platform adapters inside workspace crates (`platform-rp2350`).
 - **No Silicon Leakage in Core Crates:** Core domain crates must never depend on `embassy-rp`, `cortex-m-rt`, or board-specific peripherals.
 - **Safety-Critical Operations:** Any `unsafe` code (XIP-safe RAM flash routines, bootloader jump/VTOR setup, OTP access, linker symbol pointers) requires an explicit `// SAFETY:` comment explaining the hardware and memory invariants upheld.
+- **Module & Document Headers:** Every Rust source module and public ADR must carry a standardized metadata header (`File`/`Module`, `Author`, `Date`, `Version`, `Description`, and `Notes` when applicable).
 - **ADR Naming & Format:** Follow `docs/adr/README.md` (`Context`, `Decision`, `Alternatives`, `Consequences`, `Status`).
 
 ---
