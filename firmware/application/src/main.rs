@@ -17,7 +17,9 @@ use embassy_executor::Spawner;
 use embassy_rp as hal;
 use embassy_rp::block::ImageDef;
 use embassy_rp::gpio::{Level, Output};
+use platform_rp2350::drivers::flash::Rp2350Flash;
 use platform_rp2350::drivers::sha256::Sha256;
+use platform_rp2350::partitions::PICO2W_FLASH_SIZE;
 
 use defmt_rtt as _;
 use panic_probe as _;
@@ -43,11 +45,13 @@ async fn main(spawner: Spawner) {
     let status_led = Output::new(peripherals.PIN_6, Level::Low);
     spawner.must_spawn(app::blinky_task(status_led));
 
-    // Pluggable OTA service: acquires exclusive hardware SHA-256 ownership.
+    let flash: Rp2350Flash<'static, PICO2W_FLASH_SIZE> = Rp2350Flash::new(peripherals.FLASH);
+
+    // Pluggable OTA service: acquires exclusive hardware SHA-256 and Flash ownership.
     match Sha256::take().and_then(Sha256::enable) {
         Ok(sha256) => {
             debug!("Spawning cooperative OTA service task");
-            spawner.must_spawn(ota_task::ota_service_task(sha256));
+            spawner.must_spawn(ota_task::ota_service_task(sha256, flash));
         }
         Err(err) => {
             error!(

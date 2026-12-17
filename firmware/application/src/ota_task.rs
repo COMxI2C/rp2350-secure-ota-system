@@ -4,21 +4,28 @@
 //! Author:      Carlos Daniel Perdomo Vela
 //! Date:        2026-12-16
 //! Version:     0.2.0
-//! Description: Pluggable cooperative Embassy task hosting the OTA service
-//!              and `CryptoPort` hardware self-test.
+//! Description: Pluggable cooperative Embassy task hosting the OTA service,
+//!              `CryptoPort` self-test, and real QSPI Flash Ping-Pong metadata
+//!              persistence check (`BootMetadataManager` + `Rp2350Flash`).
 //! Notes:       Yields between 16-byte hashing chunks so user tasks run smoothly.
 //! ============================================================================
 
-use boot_contracts::{CryptoError, UpdateOpState};
+use boot_contracts::{BootError, CryptoError, SlotId, UpdateOpState};
+use boot_core::BootMetadataManager;
 use defmt::{debug, error, info, trace, warn};
 use embassy_futures::yield_now;
 use embassy_time::Timer;
+use platform_rp2350::drivers::flash::Rp2350Flash;
 use platform_rp2350::drivers::sha256::{Enabled, Sha256};
-use system_ports::{CryptoPort, Sha256Session};
+use platform_rp2350::partitions::{PICO2W_FLASH_LAYOUT, PICO2W_FLASH_SIZE};
+use system_ports::{CryptoPort, FlashPort, Sha256Session};
 
 /// Cooperative OTA service task decoupled from the user application loop.
 #[embassy_executor::task]
-pub async fn ota_service_task(mut crypto: Sha256<Enabled>) {
+pub async fn ota_service_task(
+    mut crypto: Sha256<Enabled>,
+    mut flash: Rp2350Flash<'static, PICO2W_FLASH_SIZE>,
+) {
     let state = UpdateOpState::Idle;
     info!("OTA service task started (state={})", state);
 
@@ -27,10 +34,59 @@ pub async fn ota_service_task(mut crypto: Sha256<Enabled>) {
         Err(err) => error!("CryptoPort SHA-256 self-test failed: {}", err),
     }
 
+    match exercise_physical_metadata(&mut flash) {
+        Ok((recovered_seq, committed_seq)) => info!(
+            "Physical QSPI Ping-Pong verified: recovered seq={=u64} -> committed seq={=u64}",
+            recovered_seq, committed_seq
+        ),
+        Err(err) => error!("Physical QSPI metadata test failed: {}", err),
+    }
+
     loop {
         debug!("OTA service idle heartbeat (state={})", state);
         Timer::after_secs(5).await;
     }
+}
+
+/// Loads persistent boot metadata from RP2350 QSPI flash (`MetaA`/`MetaB`),
+/// provisions `seq=1` on first boot, and commits `seq + 1` to the alternate sector.
+fn exercise_physical_metadata(flash: &mut impl FlashPort) -> Result<(u64, u64), BootError> {
+    PICO2W_FLASH_LAYOUT.validate(&flash.geometry())?;
+
+    let mut mgr = BootMetadataManager::new(
+        PICO2W_FLASH_LAYOUT.meta_a_offset,
+        PICO2W_FLASH_LAYOUT.meta_b_offset,
+    );
+
+    let recovered = match mgr.load(flash) {
+        Ok(state) => {
+            info!(
+                "Flash boot metadata recovered: seq={=u64}, state={}, slot={}, floor={=u32}",
+                state.seq, state.boot_state, state.confirmed_slot, state.anti_rollback_floor
+            );
+            state
+        }
+        Err(BootError::MetadataUnrecoverable) => {
+            info!("No valid metadata in QSPI flash; provisioning factory seq=1 into MetaA");
+            let seeded = mgr.provision_initial(flash, SlotId::SlotA, 1)?;
+            return Ok((0, seeded.seq));
+        }
+        Err(err) => return Err(err),
+    };
+
+    let committed = mgr.commit(flash, recovered.seq, recovered)?;
+
+    // Re-open with a fresh manager to confirm persistence via independent read-back.
+    let mut verifier = BootMetadataManager::new(
+        PICO2W_FLASH_LAYOUT.meta_a_offset,
+        PICO2W_FLASH_LAYOUT.meta_b_offset,
+    );
+    let readback = verifier.load(flash)?;
+    if readback.seq != committed.seq {
+        return Err(BootError::MetadataUnrecoverable);
+    }
+
+    Ok((recovered.seq, readback.seq))
 }
 
 /// Verifies `CryptoPort` across 0, 3, 55, 56, and 128-byte boundaries while

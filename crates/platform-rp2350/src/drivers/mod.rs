@@ -8,4 +8,5 @@
 //! Notes:       Keep silicon-specific register logic isolated inside drivers.
 //! ============================================================================
 
+pub mod flash;
 pub mod sha256;

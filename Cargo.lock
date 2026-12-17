@@ -933,6 +933,7 @@ name = "platform-rp2350"
 version = "0.2.0"
 dependencies = [
  "boot-contracts",
+ "boot-core",
  "critical-section",
  "defmt",
  "embassy-rp",
@@ -1071,6 +1072,7 @@ name = "rp2350-ota-application"
 version = "0.2.0"
 dependencies = [
  "boot-contracts",
+ "boot-core",
  "cortex-m",
  "cortex-m-rt",
  "defmt",

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 boot-contracts = { path = "../boot-contracts", features = ["defmt"] }
+boot-core = { path = "../boot-core", features = ["defmt"] }
 system-ports = { path = "../system-ports", features = ["defmt"] }
 critical-section.workspace = true
 defmt.workspace = true
