@@ -18,6 +18,7 @@
 //! ============================================================================
 
 use core::marker::PhantomData;
+use defmt::{debug, trace};
 use embassy_rp::pac;
 
 /// Type-state marker indicating that the peripheral has not been initialized.
@@ -72,6 +73,8 @@ impl Sha256<Disabled> {
             w.set_bswap(false);
         });
 
+        debug!("RP2350 SHA-256 accelerator initialized");
+
         Sha256 {
             csr,
             _state: PhantomData,
@@ -85,6 +88,7 @@ impl Sha256<Enabled> {
     /// The returned `Hasher` provides a streaming interface used to feed
     /// data into the hardware accelerator.
     pub fn start(&mut self) -> Hasher<'_> {
+        trace!("Starting SHA-256 session");
         Hasher {
             sha256: self,
             cache: [0; 4],
@@ -114,6 +118,7 @@ impl Hasher<'_> {
     /// hardware accelerator finishes the computation, and returns the
     /// resulting 256-bit digest.
     pub fn finalize(mut self) -> [u32; 8] {
+        trace!("Finalizing SHA-256 digest ({=usize} bytes)", self.count);
         let cache_idx = self.count % 4;
 
         // Append the mandatory SHA-256 padding bit.
@@ -196,6 +201,7 @@ impl Drop for Hasher<'_> {
     /// This guarantees that every new hashing session starts from a
     /// clean hardware state, even if `finalize()` was never called.
     fn drop(&mut self) {
+        trace!("Resetting SHA-256 engine state");
         self.sha256.csr.csr().modify(|w| {
             w.set_start(true);
             w.set_bswap(false);

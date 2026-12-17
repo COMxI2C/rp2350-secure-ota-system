@@ -5,4 +5,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+defmt.workspace = true
 embassy-rp = { workspace = true, features = ["unstable-pac"] }

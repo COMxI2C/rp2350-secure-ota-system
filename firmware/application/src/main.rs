@@ -3,6 +3,7 @@
 
 //! RP2350 secure OTA firmware application entry point.
 
+use defmt::{debug, info};
 use embassy_executor::Spawner;
 use embassy_rp as hal;
 use embassy_rp::block::ImageDef;
@@ -20,7 +21,14 @@ pub static IMAGE_DEF: ImageDef = hal::block::ImageDef::secure_exe();
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    info!(
+        "Booting rp2350-ota-application v{=str}",
+        env!("CARGO_PKG_VERSION")
+    );
+
     let peripherals = hal::init(Default::default());
+    debug!("HAL initialized; configuring status LED on PIN_6");
+
     let status_led = Output::new(peripherals.PIN_6, Level::Low);
 
     app::run(status_led).await;
