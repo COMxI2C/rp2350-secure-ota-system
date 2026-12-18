@@ -12,3 +12,5 @@
 
 pub mod drivers;
 pub mod partitions;
+#[cfg(feature = "wifi")]
+pub mod transports;

@@ -10,6 +10,7 @@ wifi = [
     "dep:cyw43",
     "dep:cyw43-pio",
     "dep:embassy-net",
+    "dep:httparse",
     "dep:static_cell",
 ]
 
@@ -27,4 +28,5 @@ p256.workspace = true
 cyw43 = { workspace = true, optional = true }
 cyw43-pio = { workspace = true, optional = true }
 embassy-net = { workspace = true, optional = true }
+httparse = { workspace = true, optional = true }
 static_cell = { workspace = true, optional = true }

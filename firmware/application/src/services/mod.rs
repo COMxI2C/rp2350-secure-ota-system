@@ -14,6 +14,11 @@ pub mod console;
 pub mod network;
 pub mod ota;
 
+pub(crate) mod build_config {
+    #![allow(dead_code)]
+    include!(concat!(env!("OUT_DIR"), "/wifi_config.rs"));
+}
+
 use defmt::error;
 use embassy_executor::Spawner;
 use platform_rp2350::drivers::flash::Rp2350Flash;
@@ -48,7 +53,14 @@ pub async fn start_system_services(
     let network = NetworkService::start(spawner, wifi_hw, console).await;
 
     let ota = match Sha256::take().and_then(Sha256::enable) {
-        Ok(sha256) => Some(OtaService::start(spawner, sha256, flash, sys, console)),
+        Ok(sha256) => Some(OtaService::start(
+            spawner,
+            sha256,
+            flash,
+            sys,
+            network,
+            console,
+        )),
         Err(err) => {
             error!(
                 "Failed to initialize SHA-256 for OTA service ({}); continuing without OTA",

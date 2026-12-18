@@ -45,15 +45,16 @@ fn main() {
 fn emit_wifi_config(workspace_root: &PathBuf, out_dir: &PathBuf) {
     println!("cargo:rerun-if-env-changed=OTA_WIFI_SSID");
     println!("cargo:rerun-if-env-changed=OTA_WIFI_PASS");
+    println!("cargo:rerun-if-env-changed=OTA_MANIFEST_URL");
 
     let env_file = workspace_root.join(".env.wifi");
     println!("cargo:rerun-if-changed={}", env_file.display());
 
-    let (mut ssid, mut pass) = if env_file.exists() {
+    let (mut ssid, mut pass, mut manifest_url) = if env_file.exists() {
         let content = fs::read_to_string(&env_file).expect("Failed reading .env.wifi");
         parse_env_wifi(&content)
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     if let Ok(env_ssid) = env::var("OTA_WIFI_SSID") {
@@ -61,6 +62,9 @@ fn emit_wifi_config(workspace_root: &PathBuf, out_dir: &PathBuf) {
     }
     if let Ok(env_pass) = env::var("OTA_WIFI_PASS") {
         pass = Some(env_pass);
+    }
+    if let Ok(env_url) = env::var("OTA_MANIFEST_URL") {
+        manifest_url = Some(env_url);
     }
 
     let (configured, ssid_val, pass_val) = match ssid {
@@ -72,18 +76,21 @@ fn emit_wifi_config(workspace_root: &PathBuf, out_dir: &PathBuf) {
             (false, String::new(), String::new())
         }
     };
+    let manifest_val = manifest_url.unwrap_or_default();
 
     let generated = format!(
         "pub const WIFI_CONFIGURED: bool = {configured};\n\
          pub const WIFI_SSID: &str = {ssid_val:?};\n\
-         pub const WIFI_PASS: &str = {pass_val:?};\n"
+         pub const WIFI_PASS: &str = {pass_val:?};\n\
+         pub const OTA_MANIFEST_URL: &str = {manifest_val:?};\n"
     );
     fs::write(out_dir.join("wifi_config.rs"), generated).expect("Failed writing wifi_config.rs");
 }
 
-fn parse_env_wifi(content: &str) -> (Option<String>, Option<String>) {
+fn parse_env_wifi(content: &str) -> (Option<String>, Option<String>, Option<String>) {
     let mut ssid = None;
     let mut pass = None;
+    let mut manifest_url = None;
 
     for raw_line in content.lines() {
         let line = raw_line.trim();
@@ -109,9 +116,10 @@ fn parse_env_wifi(content: &str) -> (Option<String>, Option<String>) {
         match key {
             "OTA_WIFI_SSID" => ssid = Some(val),
             "OTA_WIFI_PASS" => pass = Some(val),
+            "OTA_MANIFEST_URL" => manifest_url = Some(val),
             _ => {}
         }
     }
 
-    (ssid, pass)
+    (ssid, pass, manifest_url)
 }

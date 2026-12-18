@@ -28,6 +28,8 @@ static_cell.workspace = true
 panic-probe.workspace = true
 defmt.workspace = true
 defmt-rtt.workspace = true
+serde.workspace = true
+serde-json-core.workspace = true
 
 boot-contracts = { path = "../../crates/boot-contracts", features = ["defmt"] }
 boot-core = { path = "../../crates/boot-core", features = ["defmt"] }

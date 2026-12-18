@@ -19,16 +19,13 @@ use embassy_rp::peripherals::{PIO0, TRNG};
 use embassy_rp::{bind_interrupts, pio, trng};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::watch::{Receiver, Watch};
-use embassy_time::Timer;
+use embassy_time::{Duration, Timer, with_timeout};
 use platform_rp2350::drivers::wifi::{
     Pico2WCyw43Runner, Pico2WNetRunner, WifiPeripherals, init_pico2w_net_stack, init_pico2w_radio,
 };
 
+use crate::services::build_config as wifi_creds;
 use crate::services::console::ConsoleHandle;
-
-mod wifi_creds {
-    include!(concat!(env!("OUT_DIR"), "/wifi_config.rs"));
-}
 
 bind_interrupts!(struct WifiIrqs {
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
@@ -37,6 +34,7 @@ bind_interrupts!(struct WifiIrqs {
 
 const NETWORK_WATCH_RECEIVERS: usize = 4;
 const RECONNECT_BACKOFF_MS: u64 = 3_000;
+const DHCP_ACQUIRE_TIMEOUT_SECS: u64 = 12;
 
 /// Observable connectivity lifecycle exposed by [`NetworkService`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
@@ -115,7 +113,7 @@ impl NetworkService {
         spawner.must_spawn(cyw43_driver_task(radio.cyw43_runner));
         control.init(radio.clm_firmware).await;
         control
-            .set_power_management(cyw43::PowerManagementMode::PowerSave)
+            .set_power_management(cyw43::PowerManagementMode::None)
             .await;
 
         let (stack, net_runner) = init_pico2w_net_stack(radio.net_device, radio.trng, WifiIrqs);
@@ -188,7 +186,25 @@ async fn network_manager_task(
 
         status_tx.send(NetworkStatus::AcquiringDhcp);
         debug!("Wi-Fi associated; waiting for DHCPv4 configuration");
-        stack.wait_config_up().await;
+        if with_timeout(
+            Duration::from_secs(DHCP_ACQUIRE_TIMEOUT_SECS),
+            stack.wait_config_up(),
+        )
+        .await
+        .is_err()
+        {
+            warn!("DHCPv4 timed out (possible 4-way handshake drop); re-associating");
+            status_tx.send(NetworkStatus::Reconnecting);
+            console
+                .log_line(format_args!(
+                    "[net] DHCPv4 timeout; leaving AP and retrying in {} ms",
+                    RECONNECT_BACKOFF_MS
+                ))
+                .await;
+            control.leave().await;
+            Timer::after_millis(RECONNECT_BACKOFF_MS).await;
+            continue;
+        }
 
         if let Some(cfg) = stack.config_v4() {
             let addr: Ipv4Address = cfg.address.address();
