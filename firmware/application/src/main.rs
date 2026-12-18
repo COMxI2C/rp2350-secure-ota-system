@@ -14,8 +14,11 @@
 //!              `hal::init` because Stage 2 bootloader hands off masked.
 //! ============================================================================
 
+use core::mem::MaybeUninit;
+
 use defmt::info;
 use embassy_executor::Spawner;
+use embedded_alloc::LlffHeap as Heap;
 use embassy_rp as hal;
 #[cfg(feature = "standalone")]
 use embassy_rp::block::ImageDef;
@@ -31,6 +34,11 @@ use panic_probe as _;
 
 mod app;
 mod services;
+
+const TLS_HEAP_SIZE: usize = 32 * 1024;
+#[global_allocator]
+static HEAP: Heap = Heap::empty();
+static mut TLS_HEAP_MEM: [MaybeUninit<u8>; TLS_HEAP_SIZE] = [MaybeUninit::uninit(); TLS_HEAP_SIZE];
 
 #[cfg(feature = "standalone")]
 const BUILD_PROFILE: &str = "standalone";
@@ -49,6 +57,12 @@ pub static IMAGE_DEF: ImageDef = hal::block::ImageDef::secure_exe();
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
+    // SAFETY: `TLS_HEAP_MEM` is a dedicated static 32 KiB buffer in `.bss` initialized
+    // exactly once before any task or `embedded-tls` RSA verification allocates.
+    unsafe {
+        HEAP.init(core::ptr::addr_of_mut!(TLS_HEAP_MEM) as usize, TLS_HEAP_SIZE);
+    }
+
     let peripherals = hal::init(Default::default());
 
     // SAFETY: When launched from Stage 2 bootloader, `PRIMASK` is masked (`1`)

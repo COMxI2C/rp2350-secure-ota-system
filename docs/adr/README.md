@@ -14,6 +14,7 @@ for the RP2350 Secure OTA System.
 | ADR-004 | 4 MiB QSPI Flash Partition Map and XIP-Safe Flash Driver | Accepted |
 | ADR-005 | Stage 2 Bootloader Handoff, Slot-Linked Execution, Canonical ECDSA P-256, and RP2350 System Control | Accepted |
 | ADR-006 | Extensible System Services, Bounded HTTP/1.1 TransportPort, and Incremental XIP Staging | Accepted |
+| ADR-007 | HTTPS/TLS 1.3 Transport, X.509 Chain Verification, SNTP Clock, and GitHub Releases Integration | Accepted |
 
 ## ADR Conventions
 

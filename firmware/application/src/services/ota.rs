@@ -15,7 +15,7 @@ use core::fmt::Write as _;
 
 use boot_contracts::{
     BootError, BootState, CryptoError, IMAGE_HEADER_SIZE, ImageHeader, SemVer, SlotId,
-    TransportError, UpdateOpState,
+    TransportError, UpdateError, UpdateOpState,
 };
 use boot_core::BootMetadataManager;
 use defmt::{debug, error, info, trace, warn};
@@ -30,8 +30,10 @@ use platform_rp2350::partitions::{
     SLOT_A_LOAD_ADDR, SLOT_B_LOAD_ADDR,
 };
 use platform_rp2350::transports::http::{
-    HttpClientConfig, HttpResponseStream, HttpSocketBuffers, HttpUrl, parse_http_url,
+    HttpClientBuffers, HttpClientConfig, HttpResponseReader, HttpScheme, StreamError,
+    fetch_url_bounded, parse_http_url, stream_url_with_transport,
 };
+use platform_rp2350::transports::sntp;
 use serde::Deserialize;
 use static_cell::StaticCell;
 use system_ports::{CryptoPort, FlashPort, Sha256Session, SystemControlPort, TransportPort};
@@ -43,7 +45,7 @@ use crate::services::console::ConsoleHandle;
 use crate::services::network::NetworkHandle;
 use crate::services::{build_config, pubkey_config};
 
-static HTTP_SOCK_BUFS: StaticCell<HttpSocketBuffers<2048, 1024>> = StaticCell::new();
+static HTTP_CLIENT_BUFS: StaticCell<HttpClientBuffers<2048, 1024>> = StaticCell::new();
 
 #[derive(Deserialize)]
 struct FeedManifest<'a> {
@@ -202,7 +204,7 @@ async fn ota_service_task(
         && !manifest_url.is_empty()
         && pubkey_config::OTA_SIGNING_PUBKEY_CONFIGURED
     {
-        let sock_bufs = HTTP_SOCK_BUFS.init(HttpSocketBuffers::new());
+        let client_bufs = HTTP_CLIENT_BUFS.init(HttpClientBuffers::new());
         let mut reported_up_to_date = false;
 
         loop {
@@ -213,7 +215,7 @@ async fn ota_service_task(
                 &mut sys,
                 network,
                 &console,
-                sock_bufs,
+                client_bufs,
                 active_slot,
                 active_ver,
                 floor,
@@ -526,7 +528,7 @@ async fn poll_and_apply_update(
     sys: &mut Rp2350SystemControl<'static>,
     network: NetworkHandle,
     console: &ConsoleHandle,
-    sock_bufs: &mut HttpSocketBuffers<2048, 1024>,
+    client_bufs: &mut HttpClientBuffers<2048, 1024>,
     active_slot: SlotId,
     active_ver: SemVer,
     floor: u32,
@@ -538,34 +540,39 @@ async fn poll_and_apply_update(
         return;
     };
 
-    let mut hdr_buf = [0u8; 1024];
+    if manifest_url.scheme == HttpScheme::Https && !sntp::is_time_synced() {
+        match sntp::sync_sntp_time(network.stack()).await {
+            Ok(unix_secs) => {
+                info!("SNTP UTC time synced (unix={=u64})", unix_secs);
+                console
+                    .log_line(format_args!("[ota] SNTP synced (unix={unix_secs})"))
+                    .await;
+            }
+            Err(err) => {
+                warn!("SNTP sync failed ({}); deferring HTTPS poll", err);
+                return;
+            }
+        }
+    }
+
     let mut manifest_buf = [0u8; 1024];
     let cfg = HttpClientConfig::default();
+    let tls_seed = network.tls_seed();
 
-    let manifest_len = {
-        let mut stream = match HttpResponseStream::open(
-            network.stack(),
-            manifest_url,
-            sock_bufs,
-            &mut hdr_buf,
-            cfg,
-            false,
-        )
-        .await
-        {
-            Ok(s) => s,
-            Err(err) => {
-                warn!("OTA manifest poll failed: {}", err);
-                return;
-            }
-        };
-
-        match stream.read_all_bounded(&mut manifest_buf).await {
-            Ok(n) => n,
-            Err(err) => {
-                warn!("OTA manifest read failed: {}", err);
-                return;
-            }
+    let manifest_len = match fetch_url_bounded(
+        network.stack(),
+        tls_seed,
+        manifest_url_str,
+        client_bufs,
+        &mut manifest_buf,
+        cfg,
+    )
+    .await
+    {
+        Ok(n) => n,
+        Err(err) => {
+            warn!("OTA manifest poll failed: {}", err);
+            return;
         }
     };
 
@@ -664,52 +671,59 @@ async fn poll_and_apply_update(
         warn!("Artifact path overflowed buffer");
         return;
     };
-    let artifact_url = HttpUrl {
-        host: manifest_url.host,
-        port: manifest_url.port,
-        path: artifact_path,
-    };
 
-    let mut bin_stream = match HttpResponseStream::open(
-        network.stack(),
-        artifact_url,
-        sock_bufs,
-        &mut hdr_buf,
-        cfg,
-        true,
-    )
-    .await
+    let mut full_url_raw = [0u8; 320];
+    let mut full_url_len = 0usize;
     {
-        Ok(s) => s,
-        Err(err) => {
-            warn!("Candidate HTTP open failed: {}", err);
-            console
-                .log_line(format_args!("[ota] Download open FAILED: {err:?}"))
-                .await;
+        let scheme_str = match manifest_url.scheme {
+            HttpScheme::Http => "http",
+            HttpScheme::Https => "https",
+        };
+        let default_port = match manifest_url.scheme {
+            HttpScheme::Http => 80u16,
+            HttpScheme::Https => 443u16,
+        };
+        struct UrlWriter<'a> {
+            buf: &'a mut [u8],
+            len: &'a mut usize,
+        }
+        impl core::fmt::Write for UrlWriter<'_> {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                let b = s.as_bytes();
+                if *self.len + b.len() > self.buf.len() {
+                    return Err(core::fmt::Error);
+                }
+                self.buf[*self.len..*self.len + b.len()].copy_from_slice(b);
+                *self.len += b.len();
+                Ok(())
+            }
+        }
+        let mut w = UrlWriter {
+            buf: &mut full_url_raw,
+            len: &mut full_url_len,
+        };
+        let fmt_ok = if manifest_url.port == default_port {
+            write!(w, "{}://{}{}", scheme_str, manifest_url.host, artifact_path)
+        } else {
+            write!(
+                w,
+                "{}://{}:{}{}",
+                scheme_str, manifest_url.host, manifest_url.port, artifact_path
+            )
+        };
+        if fmt_ok.is_err() {
+            warn!("Artifact URL overflowed buffer");
             return;
         }
-    };
-
-    if bin_stream.content_length() != Some(artifact.size) {
-        warn!("Candidate HTTP Content-Length mismatch against manifest");
-        console
-            .log_line(format_args!("[ota] Rejected: HTTP Content-Length mismatch"))
-            .await;
-        return;
     }
+    let Ok(artifact_url_str) = core::str::from_utf8(&full_url_raw[..full_url_len]) else {
+        return;
+    };
 
     let expected_load_addr = match target_slot {
         SlotId::SlotA => SLOT_A_LOAD_ADDR,
         SlotId::SlotB => SLOT_B_LOAD_ADDR,
     };
-    let mut preflight = PreflightHeaderTransport::new(
-        &mut bin_stream,
-        expected_total_bytes,
-        expected_load_addr,
-        active_ver,
-        floor,
-    );
-
     let update_cfg = UpdateConfig {
         expected_target_id: PICO2W_TARGET_ID,
         staging: StagingConfig {
@@ -719,12 +733,35 @@ async fn poll_and_apply_update(
             update_request_offset: PICO2W_FLASH_LAYOUT.update_request_offset,
         },
     };
-    let mut coordinator = UpdateCoordinator::new(update_cfg, &pubkey_config::OTA_SIGNING_PUBKEY);
 
-    match coordinator
-        .run_update(flash, crypto, &mut preflight, expected_total_bytes)
-        .await
-    {
+    let res = stream_url_with_transport(
+        network.stack(),
+        tls_seed,
+        artifact_url_str,
+        client_bufs,
+        cfg,
+        true,
+        async |info, mut bin_reader: HttpResponseReader<'_>| {
+            if info.content_length != Some(artifact.size) {
+                return Err(UpdateError::Transport(TransportError::InvalidFrame));
+            }
+            let mut preflight = PreflightHeaderTransport::new(
+                &mut bin_reader,
+                expected_total_bytes,
+                expected_load_addr,
+                active_ver,
+                floor,
+            );
+            let mut coordinator =
+                UpdateCoordinator::new(update_cfg, &pubkey_config::OTA_SIGNING_PUBKEY);
+            coordinator
+                .run_update(flash, crypto, &mut preflight, expected_total_bytes)
+                .await
+        },
+    )
+    .await;
+
+    match res {
         Ok(_request) => {
             info!(
                 "Staged & verified {} ({=u32} B); UpdateRequest written, rebooting into TRIAL",
@@ -738,12 +775,16 @@ async fn poll_and_apply_update(
                 .await;
             sys.request_reset();
         }
-        Err(err) => {
+        Err(StreamError::Transport(err)) => {
+            warn!("Candidate HTTP/TLS open failed: {}", err);
+            console
+                .log_line(format_args!("[ota] Download/TLS FAILED: {err:?}"))
+                .await;
+        }
+        Err(StreamError::Handler(err)) => {
             warn!(
-                "OTA staging/verification failed ({}) after {=u32} B staged; confirmed {} preserved",
-                err,
-                coordinator.bytes_received(),
-                active_slot
+                "OTA staging/verification failed ({}); confirmed {} preserved",
+                err, active_slot
             );
             console
                 .log_line(format_args!(

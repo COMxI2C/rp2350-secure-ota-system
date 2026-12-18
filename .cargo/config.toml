@@ -6,8 +6,8 @@
 #
 
 [env]
-# for the defmt logging
-DEFMT_LOG = "debug"
+# Keep third-party wireless crates at info so cyw43 does not log raw SetWsecPmk ioctl bytes.
+DEFMT_LOG = "info,rp2350_ota_application=debug,platform_rp2350=debug,boot_core=debug,update_core=debug,embedded_tls=debug"
 
 
 [build]

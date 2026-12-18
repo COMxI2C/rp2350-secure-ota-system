@@ -10,7 +10,10 @@ wifi = [
     "dep:cyw43",
     "dep:cyw43-pio",
     "dep:embassy-net",
-    "dep:httparse",
+    "dep:embedded-io-async",
+    "dep:embedded-tls",
+    "dep:rand_chacha",
+    "dep:rand_core",
     "dep:static_cell",
 ]
 
@@ -28,5 +31,8 @@ p256.workspace = true
 cyw43 = { workspace = true, optional = true }
 cyw43-pio = { workspace = true, optional = true }
 embassy-net = { workspace = true, optional = true }
-httparse = { workspace = true, optional = true }
+embedded-io-async = { workspace = true, optional = true }
+embedded-tls = { workspace = true, optional = true }
+rand_chacha = { workspace = true, optional = true }
+rand_core = { workspace = true, optional = true }
 static_cell = { workspace = true, optional = true }

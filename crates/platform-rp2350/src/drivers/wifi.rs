@@ -22,8 +22,8 @@ use embassy_rp::trng::{self, Trng};
 use static_cell::StaticCell;
 
 /// Maximum concurrent sockets allocated in the shared `embassy-net` stack
-/// (DHCP + DNS + user application + OTA transport).
-pub const MAX_NETWORK_SOCKETS: usize = 4;
+/// (DHCP + DNS + SNTP + user application + OTA HTTP/TLS).
+pub const MAX_NETWORK_SOCKETS: usize = 5;
 
 static CYW43_FW: &[u8] = include_bytes!("../../../../assets/cyw43-firmware/43439A0.bin");
 static CYW43_CLM: &[u8] = include_bytes!("../../../../assets/cyw43-firmware/43439A0_clm.bin");
@@ -104,20 +104,25 @@ pub async fn init_pico2w_radio(
 
 /// Creates the single shared DHCPv4 `embassy_net::Stack` seeded from RP2350
 /// hardware `TRNG` after `control.init` has populated the radio's MAC address.
+///
+/// Also returns a fresh 256-bit hardware TRNG seed (`tls_seed`) for TLS handshakes.
 pub fn init_pico2w_net_stack(
     net_device: NetDriver<'static>,
     trng_peri: Peri<'static, TRNG>,
     trng_irq: impl Binding<embassy_rp::interrupt::typelevel::TRNG_IRQ, trng::InterruptHandler<TRNG>>
         + 'static,
-) -> (Stack<'static>, Pico2WNetRunner) {
+) -> (Stack<'static>, Pico2WNetRunner, [u8; 32]) {
     let mut trng = Trng::new(trng_peri, trng_irq, Default::default());
-    let random_seed = trng.blocking_next_u64();
+    let mut tls_seed = [0u8; 32];
+    trng.blocking_fill_bytes(&mut tls_seed);
+    let random_seed = u64::from_le_bytes(tls_seed[..8].try_into().unwrap_or([0; 8]));
 
     let resources = NET_RESOURCES.init(StackResources::new());
-    embassy_net::new(
+    let (stack, runner) = embassy_net::new(
         net_device,
         NetConfig::dhcpv4(Default::default()),
         resources,
         random_seed,
-    )
+    );
+    (stack, runner, tls_seed)
 }

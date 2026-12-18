@@ -68,6 +68,13 @@ This public log records third-party crate limitations and missing abstractions d
 - **Observed Upstream State:** `embassy-net 0.8.0` depends on `embedded-nal-async 0.9.0` + `embedded-io-async 0.7.0`. `reqwless 0.13.0` targets `embedded-nal-async 0.8.0` / `embedded-io-async 0.6`, whereas `reqwless 0.14.0` aligns with `embedded-nal-async 0.9.0` / `embedded-io-async 0.7` but bumps MSRV to `rust-version = "1.91"`.
 - **Project Workaround:** Implemented bounded zero-alloc HTTP/1.1 streaming in `crates/platform-rp2350/src/transports/http.rs` using `embassy_net::tcp::TcpSocket` + `httparse` (`default-features = false`) behind `TransportPort`, compatible with `rustc 1.89.0` and ready to wrap `embedded-tls` when transitioning to HTTPS.
 
+### 7. `embedded-tls 0.19.0`: SAN Capacity Cap (`MAX_SAN_DNS_NAMES = 3`) & RSA `alloc` Dependency
+
+- **Observed Upstream State:**
+  - `embedded-tls::pki` sets `pub const MAX_SAN_DNS_NAMES: usize = 3` in `src/der_certificate.rs` and truncates SAN parsing once full; GitHub's CDN (`release-assets.githubusercontent.com`) happens to place `*.githubusercontent.com` at index 2 of 6 SANs.
+  - `embedded-tls` `webpki` backend omits intermediate chain traversal (`// TODO: Support intermediates...`) and rejects `NoClock`, whereas `rustpki` traverses `CertificateChain` cleanly and supports optional `TlsClock`. However, enabling `rsa` (required by GitHub Release CDN certificates) mandates `alloc`.
+- **Project Workaround:** Enabled `rustpki + rsa + p384` paired with a dedicated `32 KiB` static `embedded-alloc` heap solely inside `firmware/application` (leaving all core crates and Stage 2 bootloader 100% allocation-free), plus UDP SNTP wall-clock sync (`SntpClock`).
+
 ## Tracking Log
 
 | Date | Crate / Version | Finding | Project Impact | Upstream Status |
@@ -77,4 +84,5 @@ This public log records third-party crate limitations and missing abstractions d
 | 2026-12-17 | `embassy-rp 0.9.0` | Watchdog `16.77 s` cap (`panic!`) + partial `ResetReason` | `15 s` trial watchdog + `POWMAN` PAC adapter | Open candidate |
 | 2026-12-18 | `embassy-rp 0.9.0` | `on_pio_drop()` off-by-one resets PIO pin `FUNCSEL` | `PIO0_COMMON` retained in `StaticCell` | Fixed on upstream `main` |
 | 2026-12-18 | `cyw43-pio 0.9.0` / `cyw43 0.6.0` | `RM2_CLOCK_DIVIDER` + `JoinAuth::Wpa2Wpa3` on WPA2 APs | Explicit `RM2_CLOCK_DIVIDER`, `JoinAuth::Wpa2`, DHCP timeout retry | Upstream example / quirk |
-| 2026-12-18 | `reqwless 0.13/0.14` | `0.13` `embedded-nal-async 0.8` mismatch; `0.14` requires `rustc 1.91` | Bounded `TcpSocket` + `httparse` HTTP/1.1 adapter | Expected ecosystem churn |
+| 2026-12-18 | `reqwless 0.13/0.14` | `0.13` `embedded-nal-async 0.8` mismatch; `0.14` requires `rustc 1.91` | Bounded `TcpSocket` + `StreamingHeaderParser` | Expected ecosystem churn |
+| 2026-12-18 | `embedded-tls 0.19.0` | `MAX_SAN_DNS_NAMES = 3`; `rsa` requires `alloc`; `webpki` lacks intermediates | `rustpki + rsa + p384`, bounded `32 KiB` app heap, SNTP `TlsClock` | Open candidate |

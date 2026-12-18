@@ -55,12 +55,18 @@ static NETWORK_STATUS: Watch<CriticalSectionRawMutex, NetworkStatus, NETWORK_WAT
 #[derive(Clone, Copy)]
 pub struct NetworkHandle {
     stack: Stack<'static>,
+    tls_seed: [u8; 32],
 }
 
 impl NetworkHandle {
     /// Returns the shared `embassy-net` network stack handle.
     pub fn stack(&self) -> Stack<'static> {
         self.stack
+    }
+
+    /// Returns the 256-bit hardware TRNG root seed for deriving TLS session RNGs.
+    pub fn tls_seed(&self) -> [u8; 32] {
+        self.tls_seed
     }
 
     /// Returns the most recent published connectivity state.
@@ -116,11 +122,12 @@ impl NetworkService {
             .set_power_management(cyw43::PowerManagementMode::None)
             .await;
 
-        let (stack, net_runner) = init_pico2w_net_stack(radio.net_device, radio.trng, WifiIrqs);
+        let (stack, net_runner, tls_seed) =
+            init_pico2w_net_stack(radio.net_device, radio.trng, WifiIrqs);
         spawner.must_spawn(net_stack_task(net_runner));
         spawner.must_spawn(network_manager_task(control, stack, console));
 
-        NetworkHandle { stack }
+        NetworkHandle { stack, tls_seed }
     }
 }
 

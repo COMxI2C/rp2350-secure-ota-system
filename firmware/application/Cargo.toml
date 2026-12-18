@@ -29,6 +29,7 @@ static_cell.workspace = true
 panic-probe.workspace = true
 defmt.workspace = true
 defmt-rtt.workspace = true
+embedded-alloc.workspace = true
 serde.workspace = true
 serde-json-core.workspace = true
 
