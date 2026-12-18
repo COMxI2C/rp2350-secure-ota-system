@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "boot-contracts"
-version = "0.2.0"
+version = "0.5.0"
 
 [[package]]
 name = "cfg-if"
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "firmware-signer"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "boot-contracts",
  "p256",

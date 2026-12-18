@@ -3,7 +3,7 @@
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
     let manifest_dir =
@@ -38,12 +38,16 @@ fn main() {
     fs::copy(&riscv_x, out_dir.join("rp235x_riscv.x")).expect("Failed to copy rp235x_riscv.x");
     println!("cargo:rerun-if-changed={}", riscv_x.display());
 
-    emit_wifi_config(&workspace_root, &out_dir);
-    emit_pubkey_config(&workspace_root, &out_dir);
+    if env::var_os("CARGO_FEATURE_WIFI").is_some() {
+        emit_wifi_config(&workspace_root, &out_dir);
+    }
+    if env::var_os("CARGO_FEATURE_OTA").is_some() {
+        emit_pubkey_config(&workspace_root, &out_dir);
+    }
     println!("cargo:rerun-if-changed=build.rs");
 }
 
-fn emit_wifi_config(workspace_root: &PathBuf, out_dir: &PathBuf) {
+fn emit_wifi_config(workspace_root: &Path, out_dir: &Path) {
     println!("cargo:rerun-if-env-changed=OTA_WIFI_SSID");
     println!("cargo:rerun-if-env-changed=OTA_WIFI_PASS");
     println!("cargo:rerun-if-env-changed=OTA_MANIFEST_URL");
@@ -139,7 +143,7 @@ fn parse_env_wifi(
     (ssid, pass, manifest_url, poll_secs)
 }
 
-fn emit_pubkey_config(workspace_root: &PathBuf, out_dir: &PathBuf) {
+fn emit_pubkey_config(workspace_root: &Path, out_dir: &Path) {
     println!("cargo:rerun-if-env-changed=OTA_SIGNING_PUBKEY_HEX");
     let local_pub = workspace_root.join(".keys/dev-p256.pub");
     println!("cargo:rerun-if-changed={}", local_pub.display());

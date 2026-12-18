@@ -7,8 +7,39 @@ license.workspace = true
 [features]
 default = ["standalone"]
 standalone = []
-slot-a = []
-slot-b = []
+slot-a = [
+    "dep:boot-contracts",
+    "dep:boot-core",
+    "dep:system-ports",
+    "dep:update-core",
+]
+slot-b = [
+    "dep:boot-contracts",
+    "dep:boot-core",
+    "dep:system-ports",
+    "dep:update-core",
+]
+
+wifi = [
+    "dep:cyw43",
+    "dep:cyw43-pio",
+    "dep:embassy-net",
+    "dep:static_cell",
+    "platform-rp2350/wifi",
+]
+ota = [
+    "wifi",
+    "dep:boot-contracts",
+    "dep:boot-core",
+    "dep:embedded-alloc",
+    "dep:serde",
+    "dep:serde-json-core",
+    "dep:static_cell",
+    "dep:system-ports",
+    "dep:update-core",
+    "platform-rp2350/ota-https",
+]
+
 demo-v2 = []
 fault-hang-trial = []
 
@@ -17,24 +48,27 @@ cortex-m.workspace = true
 cortex-m-rt.workspace = true
 
 embassy-executor.workspace = true
-embassy-futures.workspace = true
-embassy-net.workspace = true
-embassy-sync.workspace = true
 embassy-time.workspace = true
 embassy-rp.workspace = true
-cyw43.workspace = true
-cyw43-pio.workspace = true
-static_cell.workspace = true
 
 panic-probe.workspace = true
 defmt.workspace = true
 defmt-rtt.workspace = true
-embedded-alloc.workspace = true
-serde.workspace = true
-serde-json-core.workspace = true
 
-boot-contracts = { path = "../../crates/boot-contracts", features = ["defmt"] }
-boot-core = { path = "../../crates/boot-core", features = ["defmt"] }
-update-core = { path = "../../crates/update-core", features = ["defmt"] }
-system-ports = { path = "../../crates/system-ports", features = ["defmt"] }
-platform-rp2350 = { path = "../../crates/platform-rp2350", features = ["wifi"] }
+platform-rp2350 = { path = "../../crates/platform-rp2350" }
+
+embassy-futures = { workspace = true }
+embassy-sync = { workspace = true }
+cyw43 = { workspace = true, optional = true }
+cyw43-pio = { workspace = true, optional = true }
+embassy-net = { workspace = true, optional = true }
+static_cell = { workspace = true, optional = true }
+
+embedded-alloc = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde-json-core = { workspace = true, optional = true }
+
+boot-contracts = { path = "../../crates/boot-contracts", features = ["defmt"], optional = true }
+boot-core = { path = "../../crates/boot-core", features = ["defmt"], optional = true }
+update-core = { path = "../../crates/update-core", features = ["defmt"], optional = true }
+system-ports = { path = "../../crates/system-ports", features = ["defmt"], optional = true }

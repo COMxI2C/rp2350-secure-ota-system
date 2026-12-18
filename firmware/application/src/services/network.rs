@@ -11,7 +11,7 @@
 //!              Never logs Wi-Fi passphrases.
 //! ============================================================================
 
-use cyw43::{Control, JoinAuth, JoinOptions};
+use cyw43::{JoinAuth, JoinOptions};
 use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_net::{Ipv4Address, Stack};
@@ -55,6 +55,7 @@ static NETWORK_STATUS: Watch<CriticalSectionRawMutex, NetworkStatus, NETWORK_WAT
 #[derive(Clone, Copy)]
 pub struct NetworkHandle {
     stack: Stack<'static>,
+    #[cfg_attr(not(feature = "ota"), allow(dead_code))]
     tls_seed: [u8; 32],
 }
 
@@ -65,6 +66,7 @@ impl NetworkHandle {
     }
 
     /// Returns the 256-bit hardware TRNG root seed for deriving TLS session RNGs.
+    #[cfg_attr(not(feature = "ota"), allow(dead_code))]
     pub fn tls_seed(&self) -> [u8; 32] {
         self.tls_seed
     }
@@ -88,14 +90,20 @@ impl NetworkHandle {
         if let NetworkStatus::Connected(ip) = self.status() {
             return (self.stack, ip);
         }
-        let mut rx = NETWORK_STATUS
-            .receiver()
-            .expect("increase NETWORK_WATCH_RECEIVERS for additional consumers");
+        if let Some(mut rx) = NETWORK_STATUS.receiver() {
+            loop {
+                if let NetworkStatus::Connected(ip) = rx.changed().await {
+                    return (self.stack, ip);
+                }
+            }
+        }
+        // Fallback polling path ensures callers never panic if `NETWORK_WATCH_RECEIVERS`
+        // slots are saturated by additional upper-layer consumer tasks.
         loop {
-            let status = rx.changed().await;
-            if let NetworkStatus::Connected(ip) = status {
+            if let NetworkStatus::Connected(ip) = self.status() {
                 return (self.stack, ip);
             }
+            Timer::after_millis(100).await;
         }
     }
 }
@@ -143,13 +151,13 @@ async fn net_stack_task(mut runner: Pico2WNetRunner) -> ! {
 
 #[embassy_executor::task]
 async fn network_manager_task(
-    mut control: Control<'static>,
+    mut control: cyw43::Control<'static>,
     stack: Stack<'static>,
     console: ConsoleHandle,
 ) {
     let status_tx = NETWORK_STATUS.sender();
 
-    if !wifi_creds::WIFI_CONFIGURED || wifi_creds::WIFI_SSID.is_empty() {
+    if !is_wifi_provisioned(wifi_creds::WIFI_CONFIGURED, wifi_creds::WIFI_SSID) {
         warn!("Wi-Fi credentials not configured (.env.wifi); NetworkService idle");
         status_tx.send(NetworkStatus::Unconfigured);
         console
@@ -170,7 +178,7 @@ async fn network_manager_task(
             ))
             .await;
 
-        let join_res = if wifi_creds::WIFI_PASS.is_empty() {
+        let join_res = if is_open_network(wifi_creds::WIFI_PASS) {
             control.join(wifi_creds::WIFI_SSID, JoinOptions::new_open()).await
         } else {
             let mut opts = JoinOptions::new(wifi_creds::WIFI_PASS.as_bytes());
@@ -237,4 +245,14 @@ async fn network_manager_task(
             .await;
         Timer::after_millis(RECONNECT_BACKOFF_MS).await;
     }
+}
+
+#[inline]
+fn is_wifi_provisioned(configured: bool, ssid: &str) -> bool {
+    configured && !ssid.trim().is_empty()
+}
+
+#[inline]
+fn is_open_network(pass: &str) -> bool {
+    pass.is_empty()
 }
