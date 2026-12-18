@@ -20,4 +20,4 @@ pub mod verifier;
 pub use layout::{BootPolicy, FlashLayout};
 pub use manager::{BootManager, BootOutcome, BootTarget, RecoveryReason};
 pub use metadata::{BootMetadataManager, BootMetadataState, METADATA_RECORD_SIZE};
-pub use verifier::BootVerification;
+pub use verifier::{BootEligible, BootVerification, CandidateImage, ImageTrustMarker, Unverified};

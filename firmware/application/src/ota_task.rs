@@ -61,7 +61,7 @@ pub async fn ota_service_task(
 
                 if meta.boot_state == BootState::Trial {
                     if let Some(trial_slot) = meta.trial_slot {
-                        confirm_active_trial(&mut flash, &mut sys, &mut console, trial_slot);
+                        confirm_active_trial(&mut flash, &mut sys, &mut console, trial_slot, meta.seq);
                     }
                 }
             }
@@ -103,6 +103,7 @@ fn confirm_active_trial(
     sys: &mut impl SystemControlPort,
     console: &mut UartConsole<'_>,
     trial_slot: boot_contracts::SlotId,
+    trial_seq: u64,
 ) {
     let slot_offset = PICO2W_FLASH_LAYOUT.slot_offset(trial_slot);
     let mut raw_header = [0u8; IMAGE_HEADER_SIZE];
@@ -123,6 +124,7 @@ fn confirm_active_trial(
         flash,
         &staging,
         trial_slot,
+        trial_seq,
         header.image_size,
         header.sha256,
     ) {

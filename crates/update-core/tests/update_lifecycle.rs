@@ -356,6 +356,7 @@ fn rejects_invalid_signature_and_submits_trial_confirmation_safely() {
         &mut flash,
         &test_config().staging,
         SlotId::SlotB,
+        3,
         300,
         [0x77; 32],
     )

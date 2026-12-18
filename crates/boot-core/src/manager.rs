@@ -11,14 +11,13 @@
 //! ============================================================================
 
 use boot_contracts::{
-    BootEligible, BootError, BootState, CandidateImage, SlotId, UPDATE_REQUEST_SIZE,
-    UpdateRequest, UpdateRequestKind,
+    BootError, BootState, SlotId, UPDATE_REQUEST_SIZE, UpdateRequest, UpdateRequestKind,
 };
 use system_ports::{FlashPort, SystemControlPort};
 
 use crate::layout::{BootPolicy, FlashLayout};
 use crate::metadata::{BootMetadataManager, BootMetadataState};
-use crate::verifier::BootVerification;
+use crate::verifier::{BootEligible, BootVerification, CandidateImage};
 
 /// Reasons the Boot Manager enters recovery instead of jumping to an application slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,9 +294,12 @@ impl<'a> BootManager<'a> {
                 }
             }
             UpdateRequestKind::ConfirmTrial => {
-                // INV-06 & INV-09: Only confirm an active matching TRIAL after
-                // independent boot verification; advance anti-rollback floor here.
-                if state.boot_state != BootState::Trial || state.trial_slot != Some(req_slot) {
+                // INV-06 & INV-09: Only confirm an active matching TRIAL bound to
+                // the exact metadata generation (`trial_seq == state.seq`).
+                if state.boot_state != BootState::Trial
+                    || state.trial_slot != Some(req_slot)
+                    || req.trial_seq != state.seq
+                {
                     state
                 } else {
                     match BootVerification::verify_slot(

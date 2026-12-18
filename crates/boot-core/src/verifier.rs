@@ -10,9 +10,10 @@
 //! Notes:       Only this component promotes `Unverified` -> `BootEligible`.
 //! ============================================================================
 
+use core::marker::PhantomData;
+
 use boot_contracts::{
-    BootEligible, BootError, CandidateImage, CryptoError, IMAGE_HEADER_SIZE, ImageHeader, SlotId,
-    StorageError,
+    BootError, CryptoError, IMAGE_HEADER_SIZE, ImageHeader, SlotId, StorageError,
 };
 use system_ports::{CryptoPort, FlashPort, Sha256Session};
 
@@ -20,6 +21,77 @@ use crate::layout::{BootPolicy, FlashLayout};
 
 /// Fixed stack buffer size for streaming payload hashing without heap allocation.
 const VERIFY_CHUNK_SIZE: usize = 256;
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// Zero-sized typestate marker: candidate has not passed independent verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unverified;
+/// Zero-sized typestate marker: candidate passed integrity, signature, and
+/// anti-rollback verification inside `boot_core::verifier`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootEligible;
+
+impl sealed::Sealed for Unverified {}
+impl sealed::Sealed for BootEligible {}
+
+/// Sealed trait restricting candidate image typestate markers.
+pub trait ImageTrustMarker: sealed::Sealed {}
+impl ImageTrustMarker for Unverified {}
+impl ImageTrustMarker for BootEligible {}
+
+/// Zero-cost typestate handle whose [`BootEligible`] state can only be
+/// constructed by [`BootVerification::verify_slot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CandidateImage<State: ImageTrustMarker> {
+    slot: SlotId,
+    header: ImageHeader,
+    _state: PhantomData<State>,
+}
+
+impl CandidateImage<Unverified> {
+    /// Wraps a candidate read from flash before independent verification.
+    pub const fn new_unverified(slot: SlotId, header: ImageHeader) -> Self {
+        Self {
+            slot,
+            header,
+            _state: PhantomData,
+        }
+    }
+
+    /// Returns the slot holding this unverified candidate.
+    pub const fn slot(&self) -> SlotId {
+        self.slot
+    }
+
+    /// Returns the unverified header before validation.
+    pub const fn header(&self) -> &ImageHeader {
+        &self.header
+    }
+
+    /// Module-private promotion callable solely by [`BootVerification::verify_slot`].
+    const fn promote_boot_eligible(self) -> CandidateImage<BootEligible> {
+        CandidateImage {
+            slot: self.slot,
+            header: self.header,
+            _state: PhantomData,
+        }
+    }
+}
+
+impl CandidateImage<BootEligible> {
+    /// Returns the verified boot target slot.
+    pub const fn slot(&self) -> SlotId {
+        self.slot
+    }
+
+    /// Returns the verified image header.
+    pub const fn header(&self) -> &ImageHeader {
+        &self.header
+    }
+}
 
 /// Stateless independent verifier owned by the Trusted Boot Domain.
 pub struct BootVerification;
@@ -88,6 +160,38 @@ impl BootVerification {
         let header_digest = crypto.sha256(&header.signed_prefix_bytes())?;
         crypto.verify_ecdsa_p256(public_key, &header_digest, &header.signature)?;
 
-        Ok(CandidateImage::new_unverified(slot, header).mark_boot_eligible())
+        Ok(CandidateImage::new_unverified(slot, header).promote_boot_eligible())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use boot_contracts::{IMAGE_HEADER_MAGIC, IMAGE_HEADER_VERSION, SemVer};
+
+    #[test]
+    fn candidate_typestate_is_zero_cost_wrapper() {
+        assert_eq!(
+            core::mem::size_of::<CandidateImage<Unverified>>(),
+            core::mem::size_of::<CandidateImage<BootEligible>>()
+        );
+        let unverified = CandidateImage::new_unverified(
+            SlotId::SlotA,
+            ImageHeader {
+                magic: IMAGE_HEADER_MAGIC,
+                header_version: IMAGE_HEADER_VERSION,
+                flags: 0,
+                image_size: 4096,
+                load_addr: 0x1004_0080,
+                version: SemVer::new(0, 2, 0),
+                public_key_id: 1,
+                security_version: 1,
+                target_id: 0x2350_0001,
+                sha256: [0xAA; 32],
+                signature: [0x55; 64],
+            },
+        );
+        let eligible = unverified.promote_boot_eligible();
+        assert_eq!(eligible.slot(), SlotId::SlotA);
     }
 }

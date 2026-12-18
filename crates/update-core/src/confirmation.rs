@@ -18,17 +18,18 @@ use crate::staging::{ImageManager, StagingConfig};
 pub struct ApplicationConfirmation;
 
 impl ApplicationConfirmation {
-    /// Writes a [`UpdateRequest::confirm_trial`] descriptor into the untrusted
-    /// update request sector after the running trial passes application health checks.
+    /// Writes a [`UpdateRequest::confirm_trial`] descriptor bound to
+    /// `trial_seq` after the running trial passes application health checks.
     pub fn submit_confirmation(
         flash: &mut impl FlashPort,
         staging: &StagingConfig,
         running_slot: SlotId,
+        trial_seq: u64,
         image_size: u32,
         image_sha256: [u8; 32],
     ) -> Result<UpdateRequest, UpdateError> {
         let images = ImageManager::new(*staging);
-        let req = UpdateRequest::confirm_trial(running_slot, image_size, image_sha256);
+        let req = UpdateRequest::confirm_trial(running_slot, trial_seq, image_size, image_sha256);
         images.write_update_request(flash, &req)?;
         Ok(req)
     }

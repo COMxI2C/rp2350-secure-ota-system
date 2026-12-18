@@ -19,8 +19,7 @@ pub use error::{
     BootError, CryptoError, ErrorSeverity, StorageError, SystemError, TransportError, UpdateError,
 };
 pub use image::{
-    BootEligible, CandidateImage, IMAGE_HEADER_MAGIC, IMAGE_HEADER_SIZE, IMAGE_HEADER_VERSION,
-    ImageHeader, SemVer, UPDATE_REQUEST_MAGIC, UPDATE_REQUEST_SIZE, Unverified, UpdateRequest,
-    UpdateRequestKind,
+    IMAGE_HEADER_MAGIC, IMAGE_HEADER_SIZE, IMAGE_HEADER_VERSION, ImageHeader, SemVer,
+    UPDATE_REQUEST_MAGIC, UPDATE_REQUEST_SIZE, UpdateRequest, UpdateRequestKind,
 };
 pub use lifecycle::{BootState, FirmwareTrustState, SlotId, UpdateOpState};

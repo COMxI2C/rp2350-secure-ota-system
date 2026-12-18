@@ -9,8 +9,6 @@
 //! Notes:       Uses sealed zero-cost markers (`Unverified`, `BootEligible`).
 //! ============================================================================
 
-use core::marker::PhantomData;
-
 use crate::error::BootError;
 use crate::lifecycle::SlotId;
 
@@ -23,7 +21,7 @@ pub const IMAGE_HEADER_VERSION: u16 = 1;
 /// ASCII `"UPRQ"` magic identifying an untrusted application update request.
 pub const UPDATE_REQUEST_MAGIC: u32 = 0x5550_5251;
 /// Serialized byte size of [`UpdateRequest`].
-pub const UPDATE_REQUEST_SIZE: usize = 44;
+pub const UPDATE_REQUEST_SIZE: usize = 56;
 
 /// Semantic version carried in persistent image metadata.
 #[repr(C)]
@@ -157,6 +155,8 @@ pub enum UpdateRequestKind {
 ///
 /// The Trusted Boot Domain treats all fields in this record as untrusted input
 /// and must independently verify the referenced candidate image before boot.
+/// For [`UpdateRequestKind::ConfirmTrial`], `trial_seq` binds the request to
+/// the active `BootMetadataState.seq` to block cross-boot replay.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -166,12 +166,14 @@ pub struct UpdateRequest {
     pub target_slot: u8,
     pub consumed: u8,
     pub _reserved: u8,
+    pub trial_seq: u64,
     pub image_size: u32,
+    pub _pad: u32,
     pub expected_sha256: [u8; 32],
 }
 
-const _: () = assert!(core::mem::size_of::<UpdateRequest>() == 44);
-const _: () = assert!(core::mem::align_of::<UpdateRequest>() == 4);
+const _: () = assert!(core::mem::size_of::<UpdateRequest>() == 56);
+const _: () = assert!(core::mem::align_of::<UpdateRequest>() == 8);
 
 impl UpdateRequest {
     /// Constructs a pending candidate activation request for `slot`.
@@ -186,20 +188,29 @@ impl UpdateRequest {
             target_slot: slot as u8,
             consumed: 0,
             _reserved: 0,
+            trial_seq: 0,
             image_size,
+            _pad: 0,
             expected_sha256,
         }
     }
 
-    /// Constructs a pending trial confirmation request for the running `slot`.
-    pub const fn confirm_trial(slot: SlotId, image_size: u32, expected_sha256: [u8; 32]) -> Self {
+    /// Constructs a pending trial confirmation request bound to `trial_seq`.
+    pub const fn confirm_trial(
+        slot: SlotId,
+        trial_seq: u64,
+        image_size: u32,
+        expected_sha256: [u8; 32],
+    ) -> Self {
         Self {
             magic: UPDATE_REQUEST_MAGIC,
             kind: UpdateRequestKind::ConfirmTrial as u8,
             target_slot: slot as u8,
             consumed: 0,
             _reserved: 0,
+            trial_seq,
             image_size,
+            _pad: 0,
             expected_sha256,
         }
     }
@@ -210,8 +221,8 @@ impl UpdateRequest {
             return None;
         }
         let kind = match self.kind {
-            1 => UpdateRequestKind::ActivateCandidate,
-            2 => UpdateRequestKind::ConfirmTrial,
+            1 if self.trial_seq == 0 => UpdateRequestKind::ActivateCandidate,
+            2 if self.trial_seq > 0 => UpdateRequestKind::ConfirmTrial,
             _ => return None,
         };
         let slot = match self.target_slot {
@@ -230,95 +241,30 @@ impl UpdateRequest {
         buf[5] = self.target_slot;
         buf[6] = self.consumed;
         buf[7] = self._reserved;
-        buf[8..12].copy_from_slice(&self.image_size.to_le_bytes());
-        buf[12..44].copy_from_slice(&self.expected_sha256);
+        buf[8..16].copy_from_slice(&self.trial_seq.to_le_bytes());
+        buf[16..20].copy_from_slice(&self.image_size.to_le_bytes());
+        buf[20..24].copy_from_slice(&self._pad.to_le_bytes());
+        buf[24..56].copy_from_slice(&self.expected_sha256);
         buf
     }
 
     /// Parses a descriptor from canonical little-endian bytes without `unsafe`.
     pub fn from_bytes(buf: &[u8; UPDATE_REQUEST_SIZE]) -> Self {
         let mut expected_sha256 = [0u8; 32];
-        expected_sha256.copy_from_slice(&buf[12..44]);
+        expected_sha256.copy_from_slice(&buf[24..56]);
         Self {
             magic: u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]),
             kind: buf[4],
             target_slot: buf[5],
             consumed: buf[6],
             _reserved: buf[7],
-            image_size: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
+            trial_seq: u64::from_le_bytes([
+                buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15],
+            ]),
+            image_size: u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]),
+            _pad: u32::from_le_bytes([buf[20], buf[21], buf[22], buf[23]]),
             expected_sha256,
         }
-    }
-}
-
-mod sealed {
-    pub trait Sealed {}
-}
-
-/// Zero-sized typestate marker: candidate has not passed independent verification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unverified;
-/// Zero-sized typestate marker: candidate passed integrity, signature, and
-/// anti-rollback verification in the Trusted Boot Domain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BootEligible;
-
-impl sealed::Sealed for Unverified {}
-impl sealed::Sealed for BootEligible {}
-
-/// Sealed trait restricting candidate image typestate markers.
-pub trait ImageTrustMarker: sealed::Sealed {}
-impl ImageTrustMarker for Unverified {}
-impl ImageTrustMarker for BootEligible {}
-
-/// Zero-cost typestate handle preventing unverified candidates from being
-/// passed to boot handoff APIs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CandidateImage<State: ImageTrustMarker> {
-    slot: SlotId,
-    header: ImageHeader,
-    _state: PhantomData<State>,
-}
-
-impl CandidateImage<Unverified> {
-    /// Wraps a candidate read from staging or flash before verification.
-    pub const fn new_unverified(slot: SlotId, header: ImageHeader) -> Self {
-        Self {
-            slot,
-            header,
-            _state: PhantomData,
-        }
-    }
-
-    /// Returns the slot holding this unverified candidate.
-    pub const fn slot(&self) -> SlotId {
-        self.slot
-    }
-
-    /// Returns the unverified header for independent verification.
-    pub const fn header(&self) -> &ImageHeader {
-        &self.header
-    }
-
-    /// Promotes a candidate to [`BootEligible`] once verification passes.
-    pub const fn mark_boot_eligible(self) -> CandidateImage<BootEligible> {
-        CandidateImage {
-            slot: self.slot,
-            header: self.header,
-            _state: PhantomData,
-        }
-    }
-}
-
-impl CandidateImage<BootEligible> {
-    /// Returns the verified boot target slot.
-    pub const fn slot(&self) -> SlotId {
-        self.slot
-    }
-
-    /// Returns the verified image header.
-    pub const fn header(&self) -> &ImageHeader {
-        &self.header
     }
 }
 
@@ -367,11 +313,19 @@ mod tests {
             Some((UpdateRequestKind::ActivateCandidate, SlotId::SlotB))
         );
 
-        let confirm = UpdateRequest::confirm_trial(SlotId::SlotA, 4096, [0x22; 32]);
+        let confirm = UpdateRequest::confirm_trial(SlotId::SlotA, 42, 4096, [0x22; 32]);
         assert_eq!(
             confirm.parse_pending(),
             Some((UpdateRequestKind::ConfirmTrial, SlotId::SlotA))
         );
+
+        let zero_trial_confirm = UpdateRequest::confirm_trial(SlotId::SlotA, 0, 4096, [0x22; 32]);
+        assert_eq!(zero_trial_confirm.parse_pending(), None);
+
+        let mut forged_activate =
+            UpdateRequest::activate_candidate(SlotId::SlotB, 8192, [0x11; 32]);
+        forged_activate.trial_seq = 9;
+        assert_eq!(forged_activate.parse_pending(), None);
 
         req.consumed = 1;
         assert_eq!(req.parse_pending(), None);
@@ -383,16 +337,5 @@ mod tests {
         req.target_slot = 1;
         req.kind = 9;
         assert_eq!(req.parse_pending(), None);
-    }
-
-    #[test]
-    fn candidate_typestate_is_zero_cost_wrapper() {
-        assert_eq!(
-            core::mem::size_of::<CandidateImage<Unverified>>(),
-            core::mem::size_of::<CandidateImage<BootEligible>>()
-        );
-        let unverified = CandidateImage::new_unverified(SlotId::SlotA, sample_header(1));
-        let eligible = unverified.mark_boot_eligible();
-        assert_eq!(eligible.slot(), SlotId::SlotA);
     }
 }

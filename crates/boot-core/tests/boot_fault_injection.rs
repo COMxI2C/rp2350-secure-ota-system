@@ -364,14 +364,34 @@ fn full_ota_trial_to_confirmed_lifecycle_and_anti_rollback_advancement() {
     assert_eq!(target2.slot, SlotId::SlotB);
     assert_eq!(target2.state, BootState::Trial);
 
-    // App passes self-test and submits ConfirmTrial (2OP1).
+    // Replayed/stale ConfirmTrial with wrong `trial_seq` must NOT promote to CONFIRMED.
+    let mut meta = BootMetadataManager::new(TEST_LAYOUT.meta_a_offset, TEST_LAYOUT.meta_b_offset);
+    let current_state = meta.load(&flash).unwrap();
+    assert_eq!(current_state.boot_state, BootState::Trial);
+
     flash.write_raw_request(&UpdateRequest::confirm_trial(
         SlotId::SlotB,
+        current_state.seq - 1,
+        hdr_b.image_size,
+        hdr_b.sha256,
+    ));
+    let BootOutcome::Boot(still_trial) = mgr.evaluate_boot(&mut flash, &mut crypto, &mut sys).unwrap()
+    else {
+        panic!("expected rejected stale confirm to stay in trial");
+    };
+    assert_eq!(still_trial.slot, SlotId::SlotB);
+    assert_eq!(still_trial.state, BootState::Trial);
+
+    // App passes self-test and submits ConfirmTrial bound to the active trial_seq.
+    let active_trial_state = meta.load(&flash).unwrap();
+    flash.write_raw_request(&UpdateRequest::confirm_trial(
+        SlotId::SlotB,
+        active_trial_state.seq,
         hdr_b.image_size,
         hdr_b.sha256,
     ));
 
-    // Boot 3: promotes to CONFIRMED and advances anti-rollback floor to 2.
+    // Boot 4: promotes to CONFIRMED and advances anti-rollback floor to 2.
     let BootOutcome::Boot(target3) = mgr.evaluate_boot(&mut flash, &mut crypto, &mut sys).unwrap()
     else {
         panic!("expected confirmed boot");
@@ -380,7 +400,6 @@ fn full_ota_trial_to_confirmed_lifecycle_and_anti_rollback_advancement() {
     assert_eq!(target3.state, BootState::Confirmed);
     assert!(!target3.rolled_back);
 
-    let mut meta = BootMetadataManager::new(TEST_LAYOUT.meta_a_offset, TEST_LAYOUT.meta_b_offset);
     let state = meta.load(&flash).unwrap();
     assert_eq!(state.anti_rollback_floor, 2);
     assert_eq!(state.confirmed_slot, SlotId::SlotB);

@@ -39,7 +39,7 @@ We adopt a **two-crate silicon-agnostic boundary (`boot-contracts` + `system-por
 - Built as `#![cfg_attr(not(test), no_std)]` with zero silicon or async-runtime dependencies (`defmt` behind an optional feature flag).
 - Defines lifecycle state enums (`SlotId`, `UpdateOpState`, `BootState`, `FirmwareTrustState`) with explicit transition validation helpers.
 - Defines fixed `#[repr(C)]` persistent/handoff structures (`SemVer`, `ImageHeader`, `UpdateRequest`) guarded by compile-time size and alignment assertions.
-- Uses zero-cost typestate (`CandidateImage<Unverified>` vs. `CandidateImage<BootEligible>` with sealed markers) so unverified candidates cannot be passed to boot handoff interfaces.
+- Uses zero-cost typestate (`CandidateImage<Unverified>` vs. `CandidateImage<BootEligible>`, sealed inside `boot-core::verifier`) so unverified candidates cannot be promoted or passed to boot handoff interfaces outside the verifier module.
 - Classifies errors explicitly (`StorageError`, `CryptoError`, `SystemError`, `TransportError`, `BootError`, `UpdateError`) with recoverable vs. fatal severity separation (`ErrorSeverity`).
 
 ### 2. Hybrid Service Port Traits (`system-ports`)

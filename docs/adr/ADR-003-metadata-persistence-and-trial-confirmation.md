@@ -40,8 +40,8 @@ We adopt a **dual-sector alternating Ping-Pong protocol** across two dedicated e
 
 We enforce strict domain separation for `TRIAL -> CONFIRMED` promotion:
 
-- After passing application-level health checks during `TRIAL`, `ApplicationConfirmation` writes an untrusted `UpdateRequest` descriptor (`kind = ConfirmTrial`, `target_slot`, `image_size`, `expected_sha256`) into the application-owned handoff sector and requests a controlled system reset.
-- Upon reboot, `BootManager` treats the descriptor as untrusted input: it verifies that `boot_state == BootState::Trial`, `trial_slot` matches the requested slot, and the image passes independent `BootVerification`.
+- After passing application-level health checks during `TRIAL`, `ApplicationConfirmation` writes an untrusted `UpdateRequest` descriptor (`kind = ConfirmTrial`, `target_slot`, `trial_seq`, `image_size`, `expected_sha256`) into the application-owned handoff sector and requests a controlled system reset.
+- Upon reboot, `BootManager` treats the descriptor as untrusted input: it verifies that `boot_state == BootState::Trial`, `trial_slot` matches the requested slot, `trial_seq == state.seq` (anti-replay against stale trial descriptors), and the image passes independent `BootVerification`.
 - Only after verification succeeds does `BootMetadataManager` commit `BootState::Confirmed` and advance `anti_rollback_floor`, after which `BootManager` consumes (erases) the handoff descriptor.
 
 ---
