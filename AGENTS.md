@@ -69,7 +69,7 @@ If hardware constraints, Rust/Embassy ergonomics, or testing uncover a necessary
 
 - Preserve the document's existing style, custom macros (`\DocVersion`, `\texttt{...}` requirement/ADR IDs), environments (`tcolorbox`, `tabularx`, `booktabs`), and `\label{...}` anchors.
 - Make minimal, surgical edits to the affected section file(s); do not reformat unrelated paragraphs.
-- Whenever a substantive design change is applied to `docs/tds/`, remind the user to recompile `docs/tds/PE-OTA-TDS-001.tex` with XeLaTeX (2 passes) if `xelatex` is not available locally, and note whether the public summary PDF needs a manual refresh later.
+- Whenever a substantive change is applied to `docs/tds/`, compile with `latexmk -lualatex -interaction=nonstopmode -file-line-error` (following the `latex-ubuntu-compile` workflow, checking `.log` and `pdffonts`), or remind the user to run it if local LaTeX tools are absent, and note whether the public summary PDF needs a manual refresh later.
 
 ---
 
