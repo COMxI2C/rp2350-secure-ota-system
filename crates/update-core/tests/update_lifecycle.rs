@@ -25,6 +25,7 @@ const PUBKEY: [u8; 4] = [0xDE, 0xAD, 0xBE, 0xEF];
 struct ProtectedFlash {
     mem: [u8; FLASH_SIZE],
     confirmed_snapshot: [u8; SLOT_SIZE as usize],
+    erase_log: Vec<(u32, u32)>,
 }
 
 impl ProtectedFlash {
@@ -44,6 +45,7 @@ impl ProtectedFlash {
         Self {
             mem,
             confirmed_snapshot,
+            erase_log: Vec::new(),
         }
     }
 
@@ -74,6 +76,7 @@ impl FlashPort for ProtectedFlash {
 
     fn erase(&mut self, offset: u32, len: u32) -> Result<(), StorageError> {
         self.geometry().validate_erase(offset, len)?;
+        self.erase_log.push((offset, len));
         let start = offset as usize;
         for b in &mut self.mem[start..start + len as usize] {
             *b = 0xFF;
@@ -366,4 +369,58 @@ fn rejects_invalid_signature_and_submits_trial_confirmation_safely() {
         Some((UpdateRequestKind::ConfirmTrial, SlotId::SlotB))
     );
     flash.assert_confirmed_intact();
+}
+
+#[test]
+fn erases_staging_sectors_incrementally_on_demand() {
+    let payload = vec![0x42u8; 9_000];
+    let framed = build_framed_image(&payload, false);
+
+    // 1. Complete 3-sector transfer must issue three bounded 4 KiB sector erases, not one bulk erase.
+    let mut flash = ProtectedFlash::new();
+    let mut crypto = MockCrypto;
+    let mut transport = ChunkedTransport {
+        data: &framed,
+        offset: 0,
+        max_chunk: 512,
+        fail_after_bytes: None,
+    };
+    let mut coord = UpdateCoordinator::new(test_config(), &PUBKEY);
+    let _req = block_on_ready(coord.run_update(
+        &mut flash,
+        &mut crypto,
+        &mut transport,
+        framed.len() as u32,
+    ))
+    .unwrap();
+    assert_eq!(
+        &flash.erase_log[..3],
+        &[
+            (STAGING_SLOT_B_OFFSET, ERASE_SIZE),
+            (STAGING_SLOT_B_OFFSET + ERASE_SIZE, ERASE_SIZE),
+            (STAGING_SLOT_B_OFFSET + 2 * ERASE_SIZE, ERASE_SIZE),
+        ]
+    );
+
+    // 2. Early disconnect at 1 KiB must erase only sector 0 and leave sectors 1..2 untouched.
+    let mut flash_abort = ProtectedFlash::new();
+    let mut dropped = ChunkedTransport {
+        data: &framed,
+        offset: 0,
+        max_chunk: 256,
+        fail_after_bytes: Some(1024),
+    };
+    let mut coord_abort = UpdateCoordinator::new(test_config(), &PUBKEY);
+    let err = block_on_ready(coord_abort.run_update(
+        &mut flash_abort,
+        &mut crypto,
+        &mut dropped,
+        framed.len() as u32,
+    ))
+    .unwrap_err();
+    assert_eq!(err, UpdateError::Transport(TransportError::Disconnected));
+    assert_eq!(
+        flash_abort.erase_log,
+        vec![(STAGING_SLOT_B_OFFSET, ERASE_SIZE)]
+    );
 }

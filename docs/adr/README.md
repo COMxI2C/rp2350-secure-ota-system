@@ -13,6 +13,7 @@ for the RP2350 Secure OTA System.
 | ADR-003 | Dual-Sector Ping-Pong Metadata and Handoff-Based Trial Confirmation | Accepted |
 | ADR-004 | 4 MiB QSPI Flash Partition Map and XIP-Safe Flash Driver | Accepted |
 | ADR-005 | Stage 2 Bootloader Handoff, Slot-Linked Execution, Canonical ECDSA P-256, and RP2350 System Control | Accepted |
+| ADR-006 | Extensible System Services, Bounded HTTP/1.1 TransportPort, and Incremental XIP Staging | Accepted |
 
 ## ADR Conventions
 

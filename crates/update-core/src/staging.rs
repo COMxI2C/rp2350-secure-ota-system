@@ -45,18 +45,23 @@ impl ImageManager {
         &self.config
     }
 
-    /// Erases only the sectors needed for `total_bytes` inside the staging slot.
-    pub fn prepare_staging(
+    /// Validates staging bounds, flash alignment, and non-overlap with `UpdateRequest`.
+    pub fn validate_staging_region(
         &self,
-        flash: &mut impl FlashPort,
+        flash: &impl FlashPort,
         total_bytes: u32,
-    ) -> Result<(), UpdateError> {
+    ) -> Result<u32, UpdateError> {
         if total_bytes < IMAGE_HEADER_SIZE as u32 || total_bytes > self.config.staging_max_size {
             return Err(UpdateError::ImageTooLarge);
         }
 
         let geom = flash.geometry();
         if geom.erase_size == 0 || geom.write_align == 0 || geom.write_align as usize > MAX_WRITE_ALIGN
+        {
+            return Err(UpdateError::Storage(StorageError::Unaligned));
+        }
+        if !self.config.staging_offset.is_multiple_of(geom.erase_size)
+            || !self.config.staging_max_size.is_multiple_of(geom.erase_size)
         {
             return Err(UpdateError::Storage(StorageError::Unaligned));
         }
@@ -77,11 +82,50 @@ impl ImageManager {
             return Err(UpdateError::Storage(StorageError::OutOfBounds));
         }
 
-        let erase_len = total_bytes.div_ceil(geom.erase_size) * geom.erase_size;
+        let erase_len = total_bytes
+            .div_ceil(geom.erase_size)
+            .checked_mul(geom.erase_size)
+            .ok_or(UpdateError::ImageTooLarge)?;
         if erase_len > self.config.staging_max_size {
             return Err(UpdateError::ImageTooLarge);
         }
 
+        Ok(geom.erase_size)
+    }
+
+    /// Erases a single `erase_size` sector inside the staging slot on demand.
+    pub fn erase_staging_sector(
+        &self,
+        flash: &mut impl FlashPort,
+        sector_rel_offset: u32,
+    ) -> Result<(), UpdateError> {
+        let erase_size = flash.geometry().erase_size;
+        if erase_size == 0 || !sector_rel_offset.is_multiple_of(erase_size) {
+            return Err(UpdateError::Storage(StorageError::Unaligned));
+        }
+        let end_rel = sector_rel_offset
+            .checked_add(erase_size)
+            .ok_or(UpdateError::Storage(StorageError::OutOfBounds))?;
+        if end_rel > self.config.staging_max_size {
+            return Err(UpdateError::ImageTooLarge);
+        }
+        let phys_offset = self
+            .config
+            .staging_offset
+            .checked_add(sector_rel_offset)
+            .ok_or(UpdateError::Storage(StorageError::OutOfBounds))?;
+        flash.erase(phys_offset, erase_size)?;
+        Ok(())
+    }
+
+    /// Erases only the sectors needed for `total_bytes` inside the staging slot.
+    pub fn prepare_staging(
+        &self,
+        flash: &mut impl FlashPort,
+        total_bytes: u32,
+    ) -> Result<(), UpdateError> {
+        let erase_size = self.validate_staging_region(flash, total_bytes)?;
+        let erase_len = total_bytes.div_ceil(erase_size) * erase_size;
         flash.erase(self.config.staging_offset, erase_len)?;
         Ok(())
     }
@@ -139,6 +183,8 @@ pub struct SessionCore {
     expected_total_bytes: u32,
     bytes_received: u32,
     write_cursor: u32,
+    erase_size: u32,
+    erased_until: u32,
     write_align: usize,
     page_buf: [u8; MAX_WRITE_ALIGN],
     page_fill: usize,
@@ -151,13 +197,19 @@ impl SessionCore {
             expected_total_bytes: 0,
             bytes_received: 0,
             write_cursor: 0,
+            erase_size: 4096,
+            erased_until: 0,
             write_align: MAX_WRITE_ALIGN,
             page_buf: [0xFF; MAX_WRITE_ALIGN],
             page_fill: 0,
         }
     }
 
-    /// Starts a transfer session and prepares the staging slot.
+    /// Starts a transfer session and validates the staging slot without bulk-erasing.
+    ///
+    /// Sectors are erased on demand in [`Self::push_bytes`] / [`Self::finish`] so
+    /// XIP flash pauses remain bounded per sector (`4 KiB`) instead of stalling
+    /// network interrupts for the entire image duration.
     pub fn begin(
         &mut self,
         flash: &mut impl FlashPort,
@@ -168,12 +220,42 @@ impl SessionCore {
         if write_align == 0 || write_align > MAX_WRITE_ALIGN {
             return Err(UpdateError::Storage(StorageError::Unaligned));
         }
-        images.prepare_staging(flash, expected_total_bytes)?;
+        let erase_size = images.validate_staging_region(flash, expected_total_bytes)?;
 
         self.expected_total_bytes = expected_total_bytes;
         self.bytes_received = 0;
         self.write_cursor = 0;
+        self.erase_size = erase_size;
+        self.erased_until = 0;
         self.write_align = write_align;
+        self.page_buf = [0xFF; MAX_WRITE_ALIGN];
+        self.page_fill = 0;
+        Ok(())
+    }
+
+    fn flush_current_page(
+        &mut self,
+        flash: &mut impl FlashPort,
+        images: &ImageManager,
+    ) -> Result<(), UpdateError> {
+        let page_end = self
+            .write_cursor
+            .checked_add(self.write_align as u32)
+            .ok_or(UpdateError::Storage(StorageError::OutOfBounds))?;
+        while page_end > self.erased_until {
+            images.erase_staging_sector(flash, self.erased_until)?;
+            self.erased_until = self
+                .erased_until
+                .checked_add(self.erase_size)
+                .ok_or(UpdateError::Storage(StorageError::OutOfBounds))?;
+        }
+
+        images.write_staging_page(
+            flash,
+            self.write_cursor,
+            &self.page_buf[..self.write_align],
+        )?;
+        self.write_cursor = page_end;
         self.page_buf = [0xFF; MAX_WRITE_ALIGN];
         self.page_fill = 0;
         Ok(())
@@ -205,14 +287,7 @@ impl SessionCore {
             pos += take;
 
             if self.page_fill == self.write_align {
-                images.write_staging_page(
-                    flash,
-                    self.write_cursor,
-                    &self.page_buf[..self.write_align],
-                )?;
-                self.write_cursor += self.write_align as u32;
-                self.page_buf = [0xFF; MAX_WRITE_ALIGN];
-                self.page_fill = 0;
+                self.flush_current_page(flash, images)?;
             }
         }
 
@@ -232,14 +307,7 @@ impl SessionCore {
         }
 
         if self.page_fill > 0 {
-            images.write_staging_page(
-                flash,
-                self.write_cursor,
-                &self.page_buf[..self.write_align],
-            )?;
-            self.write_cursor += self.write_align as u32;
-            self.page_buf = [0xFF; MAX_WRITE_ALIGN];
-            self.page_fill = 0;
+            self.flush_current_page(flash, images)?;
         }
 
         Ok(())

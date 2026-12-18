@@ -19,6 +19,11 @@ pub(crate) mod build_config {
     include!(concat!(env!("OUT_DIR"), "/wifi_config.rs"));
 }
 
+pub(crate) mod pubkey_config {
+    #![allow(dead_code)]
+    include!(concat!(env!("OUT_DIR"), "/pubkey.rs"));
+}
+
 use defmt::error;
 use embassy_executor::Spawner;
 use platform_rp2350::drivers::flash::Rp2350Flash;

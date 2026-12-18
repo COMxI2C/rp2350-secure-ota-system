@@ -6,7 +6,7 @@
 //! Version:     0.3.1
 //! Description: Upper-layer user workload consuming system service handles
 //!              (`NetworkHandle`, `ConsoleHandle`) while running status LED on
-//!              `PIN_6` (`100 ms` v1 baseline vs `500 ms` v2 demo).
+//!              `PIN_6` (`100 ms` v1 baseline vs `1000 ms` / 0.5 Hz v2 demo).
 //! Notes:       Zero direct peripheral register or CYW43/Flash coupling here.
 //! ============================================================================
 
@@ -17,11 +17,11 @@ use embassy_time::Timer;
 use crate::services::console::ConsoleHandle;
 use crate::services::network::{NetworkHandle, NetworkStatus};
 
-/// LED toggle half-period in milliseconds (`100 ms` for v1 baseline, `500 ms` for `demo-v2`).
+/// LED toggle half-period in milliseconds (`100 ms` = 5 Hz v1 baseline, `1000 ms` = 0.5 Hz for `demo-v2`).
 #[cfg(not(feature = "demo-v2"))]
 pub const BLINK_PERIOD_MS: u64 = 100;
 #[cfg(feature = "demo-v2")]
-pub const BLINK_PERIOD_MS: u64 = 500;
+pub const BLINK_PERIOD_MS: u64 = 1000;
 
 /// Human-readable application workload variant identifier.
 #[cfg(not(feature = "demo-v2"))]

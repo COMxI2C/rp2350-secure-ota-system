@@ -2,19 +2,20 @@
 //! File:        firmware/application/src/services/ota.rs
 //! Module:      rp2350_ota_application::services::ota
 //! Author:      Carlos Daniel Perdomo Vela
-//! Date:        2026-12-17
-//! Version:     0.3.1
+//! Date:        2026-12-18
+//! Version:     0.4.0
 //! Description: Transport-agnostic OTA middleware service performing CryptoPort
-//!              self-test, read-only metadata audit, and trial confirmation.
-//! Notes:       Isolated from Wi-Fi/TCP specifics; receives `TransportPort` in
-//!              Phase 5D while enforcing INV-01 (no direct `MetaA`/`MetaB` writes).
+//!              self-test, metadata audit, manifest polling, incremental
+//!              A/B staging via `UpdateCoordinator`, and TRIAL confirmation.
+//! Notes:       Enforces INV-01 (no direct `MetaA`/`MetaB` writes) and early
+//!              header validation before erasing any staging sector.
 //! ============================================================================
 
 use core::fmt::Write as _;
 
 use boot_contracts::{
-    BootError, BootState, CryptoError, IMAGE_HEADER_SIZE, ImageHeader, SlotId, TransportError,
-    UpdateOpState,
+    BootError, BootState, CryptoError, IMAGE_HEADER_SIZE, ImageHeader, SemVer, SlotId,
+    TransportError, UpdateOpState,
 };
 use boot_core::BootMetadataManager;
 use defmt::{debug, error, info, trace, warn};
@@ -25,7 +26,8 @@ use platform_rp2350::drivers::flash::Rp2350Flash;
 use platform_rp2350::drivers::sha256::{Enabled, Sha256};
 use platform_rp2350::drivers::system::Rp2350SystemControl;
 use platform_rp2350::partitions::{
-    PICO2W_FLASH_LAYOUT, PICO2W_FLASH_SIZE, PICO2W_TARGET_ID, SLOT_A_LOAD_ADDR, SLOT_B_LOAD_ADDR,
+    DEFAULT_PUBLIC_KEY_ID, PICO2W_FLASH_LAYOUT, PICO2W_FLASH_SIZE, PICO2W_TARGET_ID,
+    SLOT_A_LOAD_ADDR, SLOT_B_LOAD_ADDR,
 };
 use platform_rp2350::transports::http::{
     HttpClientConfig, HttpResponseStream, HttpSocketBuffers, HttpUrl, parse_http_url,
@@ -33,17 +35,19 @@ use platform_rp2350::transports::http::{
 use serde::Deserialize;
 use static_cell::StaticCell;
 use system_ports::{CryptoPort, FlashPort, Sha256Session, SystemControlPort, TransportPort};
-use update_core::ApplicationConfirmation;
+use update_core::{ApplicationConfirmation, StagingConfig, UpdateConfig, UpdateCoordinator};
 
-use crate::services::build_config;
 use crate::services::console::ConsoleHandle;
 use crate::services::network::NetworkHandle;
+use crate::services::{build_config, pubkey_config};
 
 static HTTP_SOCK_BUFS: StaticCell<HttpSocketBuffers<2048, 1024>> = StaticCell::new();
 
 #[derive(Deserialize)]
 struct FeedManifest<'a> {
     manifest_version: u32,
+    #[serde(borrow)]
+    target_id: &'a str,
     #[serde(borrow)]
     version: &'a str,
     security_version: u32,
@@ -116,14 +120,10 @@ async fn ota_service_task(
         }
     };
 
-    let mut active_slot = SlotId::SlotA;
+    let mut active_context: Option<(SlotId, SemVer, u32)> = None;
     if crypto_ok {
         match inspect_boot_state(&flash) {
             Ok(Some(meta)) => {
-                active_slot = match meta.boot_state {
-                    BootState::Trial => meta.trial_slot.unwrap_or(meta.confirmed_slot),
-                    _ => meta.confirmed_slot,
-                };
                 info!(
                     "Active boot metadata (read-only): seq={=u64}, state={}, slot={}, floor={=u32}",
                     meta.seq, meta.boot_state, meta.confirmed_slot, meta.anti_rollback_floor
@@ -146,6 +146,37 @@ async fn ota_service_task(
                         )
                         .await;
                     }
+                } else if meta.boot_state == BootState::Confirmed {
+                    match read_active_slot_header(&flash, meta.confirmed_slot) {
+                        Ok(hdr) => {
+                            info!(
+                                "Active firmware header: slot={}, ver={=u16}.{=u16}.{=u16}, sec_ver={=u32}",
+                                meta.confirmed_slot,
+                                hdr.version.major,
+                                hdr.version.minor,
+                                hdr.version.patch,
+                                hdr.security_version
+                            );
+                            console
+                                .log_line(format_args!(
+                                    "[ota] Active image {:?} v{}.{}.{} (sec_ver={})",
+                                    meta.confirmed_slot,
+                                    hdr.version.major,
+                                    hdr.version.minor,
+                                    hdr.version.patch,
+                                    hdr.security_version
+                                ))
+                                .await;
+                            active_context = Some((
+                                meta.confirmed_slot,
+                                hdr.version,
+                                meta.anti_rollback_floor,
+                            ));
+                        }
+                        Err(err) => {
+                            error!("Failed reading active slot header: {}", err);
+                        }
+                    }
                 }
             }
             Ok(None) => {
@@ -163,15 +194,53 @@ async fn ota_service_task(
     }
 
     let manifest_url = build_config::OTA_MANIFEST_URL;
-    if crypto_ok && !manifest_url.is_empty() {
-        let _ = network.wait_ready().await;
-        run_http_stream_probe_5b(&mut crypto, network, &console, active_slot, manifest_url).await;
+    let poll_secs = build_config::OTA_POLL_INTERVAL_SECS;
+
+    if let Some((active_slot, active_ver, floor)) = active_context
+        && !manifest_url.is_empty()
+        && pubkey_config::OTA_SIGNING_PUBKEY_CONFIGURED
+    {
+        let sock_bufs = HTTP_SOCK_BUFS.init(HttpSocketBuffers::new());
+        let mut reported_up_to_date = false;
+
+        loop {
+            let _ = network.wait_ready().await;
+            poll_and_apply_update(
+                &mut flash,
+                &mut crypto,
+                &mut sys,
+                network,
+                &console,
+                sock_bufs,
+                active_slot,
+                active_ver,
+                floor,
+                manifest_url,
+                &mut reported_up_to_date,
+            )
+            .await;
+
+            Timer::after_secs(poll_secs).await;
+        }
+    }
+
+    if !pubkey_config::OTA_SIGNING_PUBKEY_CONFIGURED {
+        warn!("OTA public key not provisioned; remote updates disabled");
     }
 
     loop {
         debug!("OTA service idle heartbeat (state={})", state);
         Timer::after_secs(10).await;
     }
+}
+
+fn read_active_slot_header(flash: &impl FlashPort, slot: SlotId) -> Result<ImageHeader, BootError> {
+    let slot_offset = PICO2W_FLASH_LAYOUT.slot_offset(slot);
+    let mut raw_header = [0u8; IMAGE_HEADER_SIZE];
+    flash.read(slot_offset, &mut raw_header)?;
+    let header = ImageHeader::from_bytes(&raw_header);
+    header.validate_structure(PICO2W_TARGET_ID)?;
+    Ok(header)
 }
 
 fn inspect_boot_state(flash: &impl FlashPort) -> Result<Option<boot_core::BootMetadataState>, BootError> {
@@ -343,28 +412,116 @@ fn resolve_relative_path<'a>(base_path: &str, file: &str, out: &'a mut FixedPath
     Ok(out.as_str())
 }
 
-/// Phase 5B LAN probe: fetches `manifest.json` and verifies an inactive-slot
-/// `.ota.bin` stream over `TransportPort` + hardware SHA-256 without writing flash.
-async fn run_http_stream_probe_5b(
+fn parse_semver(raw: &str) -> Option<SemVer> {
+    let mut parts = raw.trim().split('.');
+    let major = parts.next()?.parse::<u16>().ok()?;
+    let minor = parts.next()?.parse::<u16>().ok()?;
+    let patch = parts.next()?.parse::<u16>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(SemVer::new(major, minor, patch))
+}
+
+/// Validates the 128-byte [`ImageHeader`] in-flight before `UpdateCoordinator`
+/// erases or programs sector 0 of the staging slot.
+struct PreflightHeaderTransport<'a, T: TransportPort> {
+    inner: &'a mut T,
+    expected_total_bytes: u32,
+    expected_load_addr: u32,
+    active_ver: SemVer,
+    floor: u32,
+    hdr: [u8; IMAGE_HEADER_SIZE],
+    hdr_checked: bool,
+    hdr_sent: usize,
+}
+
+impl<'a, T: TransportPort> PreflightHeaderTransport<'a, T> {
+    fn new(
+        inner: &'a mut T,
+        expected_total_bytes: u32,
+        expected_load_addr: u32,
+        active_ver: SemVer,
+        floor: u32,
+    ) -> Self {
+        Self {
+            inner,
+            expected_total_bytes,
+            expected_load_addr,
+            active_ver,
+            floor,
+            hdr: [0u8; IMAGE_HEADER_SIZE],
+            hdr_checked: false,
+            hdr_sent: 0,
+        }
+    }
+}
+
+impl<T: TransportPort> TransportPort for PreflightHeaderTransport<'_, T> {
+    async fn next_chunk(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+
+        if !self.hdr_checked {
+            let mut pos = 0usize;
+            while pos < IMAGE_HEADER_SIZE {
+                let n = self.inner.next_chunk(&mut self.hdr[pos..]).await?;
+                if n == 0 {
+                    return Err(TransportError::InvalidFrame);
+                }
+                pos += n;
+            }
+
+            let header = ImageHeader::from_bytes(&self.hdr);
+            if header.validate_structure(PICO2W_TARGET_ID).is_err()
+                || header.load_addr != self.expected_load_addr
+                || header.public_key_id != DEFAULT_PUBLIC_KEY_ID
+                || header.version <= self.active_ver
+                || header.security_version < self.floor
+                || header.image_size.checked_add(IMAGE_HEADER_SIZE as u32)
+                    != Some(self.expected_total_bytes)
+            {
+                warn!("Preflight rejected candidate ImageHeader before staging erase");
+                return Err(TransportError::InvalidFrame);
+            }
+            self.hdr_checked = true;
+        }
+
+        if self.hdr_sent < IMAGE_HEADER_SIZE {
+            let avail = &self.hdr[self.hdr_sent..];
+            let copy_len = avail.len().min(buf.len());
+            buf[..copy_len].copy_from_slice(&avail[..copy_len]);
+            self.hdr_sent += copy_len;
+            return Ok(copy_len);
+        }
+
+        self.inner.next_chunk(buf).await
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn poll_and_apply_update(
+    flash: &mut Rp2350Flash<'static, PICO2W_FLASH_SIZE>,
     crypto: &mut Sha256<Enabled>,
+    sys: &mut Rp2350SystemControl<'static>,
     network: NetworkHandle,
     console: &ConsoleHandle,
+    sock_bufs: &mut HttpSocketBuffers<2048, 1024>,
     active_slot: SlotId,
+    active_ver: SemVer,
+    floor: u32,
     manifest_url_str: &str,
+    reported_up_to_date: &mut bool,
 ) {
     let Ok(manifest_url) = parse_http_url(manifest_url_str) else {
         warn!("Invalid OTA_MANIFEST_URL: {=str}", manifest_url_str);
         return;
     };
 
-    let sock_bufs = HTTP_SOCK_BUFS.init(HttpSocketBuffers::new());
     let mut hdr_buf = [0u8; 1024];
     let mut manifest_buf = [0u8; 1024];
     let cfg = HttpClientConfig::default();
-
-    console
-        .log_line(format_args!("[ota-5b] Fetching {manifest_url_str}"))
-        .await;
 
     let manifest_len = {
         let mut stream = match HttpResponseStream::open(
@@ -379,10 +536,7 @@ async fn run_http_stream_probe_5b(
         {
             Ok(s) => s,
             Err(err) => {
-                warn!("HTTP manifest open failed: {}", err);
-                console
-                    .log_line(format_args!("[ota-5b] Manifest fetch FAILED: {err:?}"))
-                    .await;
+                warn!("OTA manifest poll failed: {}", err);
                 return;
             }
         };
@@ -390,22 +544,62 @@ async fn run_http_stream_probe_5b(
         match stream.read_all_bounded(&mut manifest_buf).await {
             Ok(n) => n,
             Err(err) => {
-                warn!("HTTP manifest read failed: {}", err);
-                console
-                    .log_line(format_args!("[ota-5b] Manifest read FAILED: {err:?}"))
-                    .await;
+                warn!("OTA manifest read failed: {}", err);
                 return;
             }
         }
     };
 
-    let Ok((manifest, _)) = serde_json_core::from_slice::<FeedManifest<'_>>(&manifest_buf[..manifest_len]) else {
+    let Ok((manifest, _)) =
+        serde_json_core::from_slice::<FeedManifest<'_>>(&manifest_buf[..manifest_len])
+    else {
         warn!("Failed parsing manifest.json ({=usize} B)", manifest_len);
-        console
-            .log_line(format_args!("[ota-5b] Manifest JSON parse FAILED"))
-            .await;
         return;
     };
+
+    if manifest.manifest_version != 1 || manifest.target_id != "rp2350" {
+        warn!("Manifest target/version incompatible (target={=str})", manifest.target_id);
+        return;
+    }
+    let Some(candidate_ver) = parse_semver(manifest.version) else {
+        warn!("Manifest invalid SemVer: {=str}", manifest.version);
+        return;
+    };
+
+    if candidate_ver <= active_ver || manifest.security_version < floor {
+        if !*reported_up_to_date {
+            info!(
+                "Firmware up-to-date (slot={}, active={=u16}.{=u16}.{=u16}, feed={=u16}.{=u16}.{=u16}, floor={=u32})",
+                active_slot,
+                active_ver.major,
+                active_ver.minor,
+                active_ver.patch,
+                candidate_ver.major,
+                candidate_ver.minor,
+                candidate_ver.patch,
+                floor
+            );
+            console
+                .log_line(format_args!(
+                    "[ota] Up-to-date ({:?} v{}.{}.{}, feed v{}.{}.{})",
+                    active_slot,
+                    active_ver.major,
+                    active_ver.minor,
+                    active_ver.patch,
+                    candidate_ver.major,
+                    candidate_ver.minor,
+                    candidate_ver.patch
+                ))
+                .await;
+            *reported_up_to_date = true;
+        } else {
+            debug!(
+                "Manifest poll: up-to-date (v{=u16}.{=u16}.{=u16})",
+                active_ver.major, active_ver.minor, active_ver.patch
+            );
+        }
+        return;
+    }
 
     let target_slot = active_slot.other();
     let artifact = match target_slot {
@@ -416,19 +610,38 @@ async fn run_http_stream_probe_5b(
         warn!("Manifest missing artifact for inactive slot {}", target_slot);
         return;
     };
+    if artifact.size < IMAGE_HEADER_SIZE as u64
+        || artifact.size > PICO2W_FLASH_LAYOUT.slot_size as u64
+    {
+        warn!("Candidate size {=u64} out of slot bounds", artifact.size);
+        return;
+    }
+    let expected_total_bytes = artifact.size as u32;
 
     info!(
-        "Manifest v{=u32}: version={=str}, sec_ver={=u32}, candidate={} ({=str}, {=u64} B)",
-        manifest.manifest_version,
-        manifest.version,
-        manifest.security_version,
+        "Eligible OTA candidate found: {} -> {} v{=u16}.{=u16}.{=u16} (sec_ver={=u32}, {=u32} B)",
+        active_slot,
         target_slot,
-        artifact.file,
-        artifact.size
+        candidate_ver.major,
+        candidate_ver.minor,
+        candidate_ver.patch,
+        manifest.security_version,
+        expected_total_bytes
     );
+    console
+        .log_line(format_args!(
+            "[ota] Update available -> {:?} v{}.{}.{} ({} B); staging...",
+            target_slot,
+            candidate_ver.major,
+            candidate_ver.minor,
+            candidate_ver.patch,
+            expected_total_bytes
+        ))
+        .await;
 
     let mut path_buf = FixedPathBuf::new();
-    let Ok(artifact_path) = resolve_relative_path(manifest_url.path, artifact.file, &mut path_buf) else {
+    let Ok(artifact_path) = resolve_relative_path(manifest_url.path, artifact.file, &mut path_buf)
+    else {
         warn!("Artifact path overflowed buffer");
         return;
     };
@@ -450,121 +663,75 @@ async fn run_http_stream_probe_5b(
     {
         Ok(s) => s,
         Err(err) => {
-            warn!("Artifact HTTP open failed: {}", err);
+            warn!("Candidate HTTP open failed: {}", err);
             console
-                .log_line(format_args!("[ota-5b] Artifact open FAILED: {err:?}"))
+                .log_line(format_args!("[ota] Download open FAILED: {err:?}"))
                 .await;
             return;
         }
     };
 
-    match verify_ota_stream(&mut bin_stream, crypto, target_slot).await {
-        Ok((hdr, total_bytes)) => {
-            info!(
-                "Phase 5B stream verified OK: slot={}, ver={=u16}.{=u16}.{=u16}, sec_ver={=u32}, total={=u64} B, sha256=MATCH (flash untouched)",
-                target_slot,
-                hdr.version.major,
-                hdr.version.minor,
-                hdr.version.patch,
-                hdr.security_version,
-                total_bytes
-            );
-            console
-                .log_line(format_args!(
-                    "[ota-5b] Stream verified OK (file={} ver={}.{}.{} total={} B sha256=MATCH flash_untouched=true)",
-                    artifact.file,
-                    hdr.version.major,
-                    hdr.version.minor,
-                    hdr.version.patch,
-                    total_bytes
-                ))
-                .await;
-        }
-        Err(err) => {
-            warn!(
-                "Phase 5B stream check FAILED after {=u64} B: {}",
-                bin_stream.bytes_read(),
-                err
-            );
-            console
-                .log_line(format_args!(
-                    "[ota-5b] Stream check FAILED at {} B: {err:?}",
-                    bin_stream.bytes_read()
-                ))
-                .await;
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, defmt::Format)]
-enum StreamCheckError {
-    Transport(TransportError),
-    Crypto(CryptoError),
-    InvalidHeader(BootError),
-    LoadAddrMismatch,
-    LengthMismatch,
-    DigestMismatch,
-}
-
-async fn verify_ota_stream<T: TransportPort, C: CryptoPort>(
-    transport: &mut T,
-    crypto: &mut C,
-    expected_slot: SlotId,
-) -> Result<(ImageHeader, u64), StreamCheckError> {
-    let mut raw_header = [0u8; IMAGE_HEADER_SIZE];
-    let mut header_pos = 0usize;
-    let mut hasher = crypto.start_sha256().map_err(StreamCheckError::Crypto)?;
-    let mut payload_bytes = 0u64;
-    let mut buf = [0u8; 512];
-
-    loop {
-        let n = transport
-            .next_chunk(&mut buf)
-            .await
-            .map_err(StreamCheckError::Transport)?;
-        if n == 0 {
-            break;
-        }
-
-        let mut slice = &buf[..n];
-        if header_pos < IMAGE_HEADER_SIZE {
-            let take = (IMAGE_HEADER_SIZE - header_pos).min(slice.len());
-            raw_header[header_pos..header_pos + take].copy_from_slice(&slice[..take]);
-            header_pos += take;
-            slice = &slice[take..];
-        }
-
-        if !slice.is_empty() {
-            hasher.update(slice).map_err(StreamCheckError::Crypto)?;
-            payload_bytes += slice.len() as u64;
-        }
-        yield_now().await;
+    if bin_stream.content_length() != Some(artifact.size) {
+        warn!("Candidate HTTP Content-Length mismatch against manifest");
+        console
+            .log_line(format_args!("[ota] Rejected: HTTP Content-Length mismatch"))
+            .await;
+        return;
     }
 
-    if header_pos < IMAGE_HEADER_SIZE {
-        return Err(StreamCheckError::LengthMismatch);
-    }
-
-    let header = ImageHeader::from_bytes(&raw_header);
-    header
-        .validate_structure(PICO2W_TARGET_ID)
-        .map_err(StreamCheckError::InvalidHeader)?;
-
-    let expected_load_addr = match expected_slot {
+    let expected_load_addr = match target_slot {
         SlotId::SlotA => SLOT_A_LOAD_ADDR,
         SlotId::SlotB => SLOT_B_LOAD_ADDR,
     };
-    if header.load_addr != expected_load_addr {
-        return Err(StreamCheckError::LoadAddrMismatch);
-    }
-    if payload_bytes != header.image_size as u64 {
-        return Err(StreamCheckError::LengthMismatch);
-    }
+    let mut preflight = PreflightHeaderTransport::new(
+        &mut bin_stream,
+        expected_total_bytes,
+        expected_load_addr,
+        active_ver,
+        floor,
+    );
 
-    let digest = hasher.finalize().map_err(StreamCheckError::Crypto)?;
-    if digest != header.sha256 {
-        return Err(StreamCheckError::DigestMismatch);
-    }
+    let update_cfg = UpdateConfig {
+        expected_target_id: PICO2W_TARGET_ID,
+        staging: StagingConfig {
+            staging_slot: target_slot,
+            staging_offset: PICO2W_FLASH_LAYOUT.slot_offset(target_slot),
+            staging_max_size: PICO2W_FLASH_LAYOUT.slot_size,
+            update_request_offset: PICO2W_FLASH_LAYOUT.update_request_offset,
+        },
+    };
+    let mut coordinator = UpdateCoordinator::new(update_cfg, &pubkey_config::OTA_SIGNING_PUBKEY);
 
-    Ok((header, IMAGE_HEADER_SIZE as u64 + payload_bytes))
+    match coordinator
+        .run_update(flash, crypto, &mut preflight, expected_total_bytes)
+        .await
+    {
+        Ok(_request) => {
+            info!(
+                "Staged & verified {} ({=u32} B); UpdateRequest written, rebooting into TRIAL",
+                target_slot, expected_total_bytes
+            );
+            console
+                .log_line(format_args!(
+                    "[ota] Staged & ECDSA-verified {:?} ({} B); rebooting into TRIAL",
+                    target_slot, expected_total_bytes
+                ))
+                .await;
+            sys.request_reset();
+        }
+        Err(err) => {
+            warn!(
+                "OTA staging/verification failed ({}) after {=u32} B staged; confirmed {} preserved",
+                err,
+                coordinator.bytes_received(),
+                active_slot
+            );
+            console
+                .log_line(format_args!(
+                    "[ota] Update aborted ({err:?}); confirmed {:?} preserved",
+                    active_slot
+                ))
+                .await;
+        }
+    }
 }
