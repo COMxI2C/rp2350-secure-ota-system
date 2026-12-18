@@ -10,6 +10,7 @@ standalone = []
 slot-a = []
 slot-b = []
 demo-v2 = []
+fault-hang-trial = []
 
 [dependencies]
 cortex-m.workspace = true

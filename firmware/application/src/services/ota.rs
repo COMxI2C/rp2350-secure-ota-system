@@ -35,7 +35,9 @@ use platform_rp2350::transports::http::{
 use serde::Deserialize;
 use static_cell::StaticCell;
 use system_ports::{CryptoPort, FlashPort, Sha256Session, SystemControlPort, TransportPort};
-use update_core::{ApplicationConfirmation, StagingConfig, UpdateConfig, UpdateCoordinator};
+#[cfg(not(feature = "fault-hang-trial"))]
+use update_core::ApplicationConfirmation;
+use update_core::{StagingConfig, UpdateConfig, UpdateCoordinator};
 
 use crate::services::console::ConsoleHandle;
 use crate::services::network::NetworkHandle;
@@ -263,6 +265,22 @@ async fn confirm_active_trial(
     trial_slot: boot_contracts::SlotId,
     trial_seq: u64,
 ) {
+    #[cfg(feature = "fault-hang-trial")]
+    {
+        let _ = (flash, sys, trial_slot, trial_seq);
+        warn!("fault-hang-trial active: withholding ConfirmTrial to trigger watchdog rollback");
+        console
+            .log_line(format_args!(
+                "[fault-test] Simulating TRIAL hang for {trial_slot:?} seq={trial_seq}; waiting for watchdog"
+            ))
+            .await;
+        loop {
+            Timer::after_secs(60).await;
+        }
+    }
+
+    #[cfg(not(feature = "fault-hang-trial"))]
+    {
     let slot_offset = PICO2W_FLASH_LAYOUT.slot_offset(trial_slot);
     let mut raw_header = [0u8; IMAGE_HEADER_SIZE];
     if let Err(err) = flash.read(slot_offset, &mut raw_header) {
@@ -301,6 +319,7 @@ async fn confirm_active_trial(
         Err(err) => {
             error!("Failed submitting ConfirmTrial request: {}", err);
         }
+    }
     }
 }
 
