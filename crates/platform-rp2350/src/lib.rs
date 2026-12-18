@@ -12,5 +12,5 @@
 
 pub mod drivers;
 pub mod partitions;
-#[cfg(feature = "wifi")]
+#[cfg(feature = "ota-https")]
 pub mod transports;

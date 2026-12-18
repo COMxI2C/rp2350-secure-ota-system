@@ -10,11 +10,14 @@ wifi = [
     "dep:cyw43",
     "dep:cyw43-pio",
     "dep:embassy-net",
+    "dep:static_cell",
+]
+ota-https = [
+    "wifi",
     "dep:embedded-io-async",
     "dep:embedded-tls",
     "dep:rand_chacha",
     "dep:rand_core",
-    "dep:static_cell",
 ]
 
 [dependencies]

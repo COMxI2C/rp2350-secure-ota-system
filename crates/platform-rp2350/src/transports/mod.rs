@@ -5,7 +5,7 @@
 //! Date:        2026-12-18
 //! Version:     0.2.0
 //! Description: Platform communication adapters implementing `system_ports::TransportPort`.
-//! Notes:       Requires `wifi` feature (built over `embassy_net::Stack` + `embedded-tls`).
+//! Notes:       Requires `ota-https` feature (built over `embassy_net::Stack` + `embedded-tls`).
 //! ============================================================================
 
 pub mod http;

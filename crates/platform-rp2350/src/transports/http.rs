@@ -109,6 +109,12 @@ pub struct HttpClientBuffers<const RX: usize, const TX: usize> {
     pub tls_tx: [u8; TLS_TX_RECORD_LEN],
 }
 
+impl<const RX: usize, const TX: usize> Default for HttpClientBuffers<RX, TX> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const RX: usize, const TX: usize> HttpClientBuffers<RX, TX> {
     pub const fn new() -> Self {
         Self {
@@ -168,12 +174,28 @@ impl CryptoProvider for RustPkiProvider<'_> {
     }
 }
 
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    if host.eq_ignore_ascii_case(domain) {
+        return true;
+    }
+    let Some(prefix_len) = host.len().checked_sub(domain.len()) else {
+        return false;
+    };
+    prefix_len > 0
+        && host.as_bytes()[prefix_len - 1] == b'.'
+        && host[prefix_len..].eq_ignore_ascii_case(domain)
+}
+
 fn select_ca_for_host(host: &str) -> &'static [u8] {
-    if host.ends_with("githubusercontent.com") || host.ends_with("github.io") {
+    if host_matches_domain(host, "githubusercontent.com")
+        || host_matches_domain(host, "github.io")
+    {
         CA_ISRG_ROOT_X1
-    } else if host.ends_with("github.com") {
+    } else if host_matches_domain(host, "github.com") {
         CA_USERTRUST_ECC
     } else {
+        // Fallback anchor for non-GitHub HTTPS endpoints; customize CA mapping
+        // alongside any custom `OtaUpdateSource` endpoint.
         CA_ISRG_ROOT_X1
     }
 }
@@ -368,6 +390,8 @@ impl core::fmt::Write for StackBufWriter<'_> {
     }
 }
 
+// Keeping `TlsConnection` inline on the call stack avoids heap-boxing `ConnIo` in `no_std`.
+#[allow(clippy::large_enum_variant)]
 enum ConnIo<'a> {
     Plain(TcpSocket<'a>),
     Tls(TlsConnection<'a, TcpSocket<'a>, Aes128GcmSha256>),

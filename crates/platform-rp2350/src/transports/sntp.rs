@@ -21,7 +21,10 @@ use embassy_time::{Duration, Instant, with_timeout};
 use embedded_tls::TlsClock;
 
 const NTP_UNIX_EPOCH_OFFSET: u64 = 2_208_988_800;
-const MIN_VALID_UNIX_EPOCH: u64 = 1_700_000_000;
+/// Build-time floor (`2026-01-01T00:00:00Z`) rejecting trivially stale/zero NTP replies.
+/// Note: UDP SNTPv4 is unauthenticated; firmware authenticity never relies on TLS
+/// transport time alone, as `BootVerification` independently checks ECDSA P-256 + floor.
+const MIN_VALID_UNIX_EPOCH: u64 = 1_767_225_600;
 const NTP_PORT: u16 = 123;
 const NTP_SERVERS: [&str; 2] = ["pool.ntp.org", "time.cloudflare.com"];
 

@@ -118,18 +118,6 @@ impl ImageManager {
         Ok(())
     }
 
-    /// Erases only the sectors needed for `total_bytes` inside the staging slot.
-    pub fn prepare_staging(
-        &self,
-        flash: &mut impl FlashPort,
-        total_bytes: u32,
-    ) -> Result<(), UpdateError> {
-        let erase_size = self.validate_staging_region(flash, total_bytes)?;
-        let erase_len = total_bytes.div_ceil(erase_size) * erase_size;
-        flash.erase(self.config.staging_offset, erase_len)?;
-        Ok(())
-    }
-
     /// Programs a `write_align`-aligned page strictly inside the staging slot.
     pub fn write_staging_page(
         &self,
