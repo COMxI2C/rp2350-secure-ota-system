@@ -1,35 +1,57 @@
 //! ============================================================================
-//! File:        firmware/application/src/ota_task.rs
-//! Module:      rp2350_ota_application::ota_task
+//! File:        firmware/application/src/services/ota.rs
+//! Module:      rp2350_ota_application::services::ota
 //! Author:      Carlos Daniel Perdomo Vela
 //! Date:        2026-12-17
-//! Version:     0.3.0
-//! Description: Pluggable cooperative Embassy task hosting the OTA middleware,
-//!              `CryptoPort` health self-test, read-only boot metadata audit,
-//!              and `TRIAL` confirmation via untrusted `UpdateRequest` + reset.
-//! Notes:       Never mutates `MetaA`/`MetaB` directly (enforces INV-01).
+//! Version:     0.3.1
+//! Description: Transport-agnostic OTA middleware service performing CryptoPort
+//!              self-test, read-only metadata audit, and trial confirmation.
+//! Notes:       Isolated from Wi-Fi/TCP specifics; receives `TransportPort` in
+//!              Phase 5D while enforcing INV-01 (no direct `MetaA`/`MetaB` writes).
 //! ============================================================================
 
 use boot_contracts::{BootError, BootState, CryptoError, IMAGE_HEADER_SIZE, ImageHeader, UpdateOpState};
 use boot_core::BootMetadataManager;
 use defmt::{debug, error, info, trace, warn};
+use embassy_executor::Spawner;
 use embassy_futures::yield_now;
 use embassy_time::Timer;
 use platform_rp2350::drivers::flash::Rp2350Flash;
 use platform_rp2350::drivers::sha256::{Enabled, Sha256};
 use platform_rp2350::drivers::system::Rp2350SystemControl;
-use platform_rp2350::drivers::uart_console::UartConsole;
 use platform_rp2350::partitions::{PICO2W_FLASH_LAYOUT, PICO2W_FLASH_SIZE};
 use system_ports::{CryptoPort, FlashPort, Sha256Session, SystemControlPort};
-use update_core::{ApplicationConfirmation, StagingConfig};
+use update_core::ApplicationConfirmation;
 
-/// Cooperative OTA service task decoupled from the user application loop.
+use crate::services::console::ConsoleHandle;
+
+/// Cloneable handle representing the active OTA service for upper layers.
+#[derive(Clone, Copy)]
+pub struct OtaHandle;
+
+/// Pluggable OTA application service grouped inside [`crate::services::SystemServices`].
+pub struct OtaService;
+
+impl OtaService {
+    /// Spawns the cooperative OTA service task detached from network specifics.
+    pub fn start(
+        spawner: Spawner,
+        crypto: Sha256<Enabled>,
+        flash: Rp2350Flash<'static, PICO2W_FLASH_SIZE>,
+        sys: Rp2350SystemControl<'static>,
+        console: ConsoleHandle,
+    ) -> OtaHandle {
+        spawner.must_spawn(ota_service_task(crypto, flash, sys, console));
+        OtaHandle
+    }
+}
+
 #[embassy_executor::task]
-pub async fn ota_service_task(
+async fn ota_service_task(
     mut crypto: Sha256<Enabled>,
     mut flash: Rp2350Flash<'static, PICO2W_FLASH_SIZE>,
     mut sys: Rp2350SystemControl<'static>,
-    mut console: UartConsole<'static>,
+    console: ConsoleHandle,
 ) {
     let state = UpdateOpState::Idle;
     info!("OTA service task started (state={})", state);
@@ -37,12 +59,16 @@ pub async fn ota_service_task(
     let crypto_ok = match run_crypto_selftest(&mut crypto).await {
         Ok(()) => {
             info!("CryptoPort SHA-256 boundary self-test passed (5/5 vectors)");
-            let _ = console.log_line(format_args!("[app] CryptoPort self-test OK (5/5 vectors)"));
+            console
+                .log_line(format_args!("[app] CryptoPort self-test OK (5/5 vectors)"))
+                .await;
             true
         }
         Err(err) => {
             error!("CryptoPort SHA-256 self-test failed: {}", err);
-            let _ = console.log_line(format_args!("[app] CryptoPort self-test FAILED: {err:?}"));
+            console
+                .log_line(format_args!("[app] CryptoPort self-test FAILED: {err:?}"))
+                .await;
             false
         }
     };
@@ -54,22 +80,33 @@ pub async fn ota_service_task(
                     "Active boot metadata (read-only): seq={=u64}, state={}, slot={}, floor={=u32}",
                     meta.seq, meta.boot_state, meta.confirmed_slot, meta.anti_rollback_floor
                 );
-                let _ = console.log_line(format_args!(
-                    "[app] Metadata seq={} state={:?} confirmed={:?} floor={}",
-                    meta.seq, meta.boot_state, meta.confirmed_slot, meta.anti_rollback_floor
-                ));
+                console
+                    .log_line(format_args!(
+                        "[app] Metadata seq={} state={:?} confirmed={:?} floor={}",
+                        meta.seq, meta.boot_state, meta.confirmed_slot, meta.anti_rollback_floor
+                    ))
+                    .await;
 
                 if meta.boot_state == BootState::Trial {
                     if let Some(trial_slot) = meta.trial_slot {
-                        confirm_active_trial(&mut flash, &mut sys, &mut console, trial_slot, meta.seq);
+                        confirm_active_trial(
+                            &mut flash,
+                            &mut sys,
+                            &console,
+                            trial_slot,
+                            meta.seq,
+                        )
+                        .await;
                     }
                 }
             }
             Ok(None) => {
                 warn!("Boot metadata unprovisioned on flash (standalone/dev mode)");
-                let _ = console.log_line(format_args!(
-                    "[app] Boot metadata unprovisioned (standalone dev mode)"
-                ));
+                console
+                    .log_line(format_args!(
+                        "[app] Boot metadata unprovisioned (standalone dev mode)"
+                    ))
+                    .await;
             }
             Err(err) => {
                 error!("Failed inspecting boot metadata: {}", err);
@@ -77,11 +114,9 @@ pub async fn ota_service_task(
         }
     }
 
-    let _ = console.flush();
-
     loop {
         debug!("OTA service idle heartbeat (state={})", state);
-        Timer::after_secs(5).await;
+        Timer::after_secs(10).await;
     }
 }
 
@@ -98,10 +133,10 @@ fn inspect_boot_state(flash: &impl FlashPort) -> Result<Option<boot_core::BootMe
     }
 }
 
-fn confirm_active_trial(
+async fn confirm_active_trial(
     flash: &mut impl FlashPort,
     sys: &mut impl SystemControlPort,
-    console: &mut UartConsole<'_>,
+    console: &ConsoleHandle,
     trial_slot: boot_contracts::SlotId,
     trial_seq: u64,
 ) {
@@ -113,7 +148,7 @@ fn confirm_active_trial(
     }
     let header = ImageHeader::from_bytes(&raw_header);
 
-    let staging = StagingConfig {
+    let staging = update_core::StagingConfig {
         staging_slot: trial_slot.other(),
         staging_offset: PICO2W_FLASH_LAYOUT.slot_offset(trial_slot.other()),
         staging_max_size: PICO2W_FLASH_LAYOUT.slot_size,
@@ -128,15 +163,16 @@ fn confirm_active_trial(
         header.image_size,
         header.sha256,
     ) {
-        Ok(_req) => {
+        Ok(_) => {
             info!(
-                "Local health checks passed; submitted ConfirmTrial for {} and resetting",
-                trial_slot
+                "Local health checks passed; submitted ConfirmTrial (seq={=u64}) for {} and resetting",
+                trial_seq, trial_slot
             );
-            let _ = console.log_line(format_args!(
-                "[app] Local health checks passed; confirming TRIAL for {trial_slot:?} via reset"
-            ));
-            let _ = console.flush();
+            console
+                .log_line(format_args!(
+                    "[app] Local checks passed; confirming TRIAL seq={trial_seq} for {trial_slot:?} via reset"
+                ))
+                .await;
             sys.request_reset();
         }
         Err(err) => {

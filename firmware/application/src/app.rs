@@ -3,16 +3,19 @@
 //! Module:      rp2350_ota_application::app
 //! Author:      Carlos Daniel Perdomo Vela
 //! Date:        2026-12-17
-//! Version:     0.3.0
-//! Description: Reference user application task (status LED on PIN_6) isolated
-//!              from OTA update logic, with distinct cadence for v1 vs v2 OTA
-//!              visual verification (`100 ms` default vs `500 ms` with `demo-v2`).
-//! Notes:       Demonstrates non-blocking coexistence with `ota_service_task`.
+//! Version:     0.3.1
+//! Description: Upper-layer user workload consuming system service handles
+//!              (`NetworkHandle`, `ConsoleHandle`) while running status LED on
+//!              `PIN_6` (`100 ms` v1 baseline vs `500 ms` v2 demo).
+//! Notes:       Zero direct peripheral register or CYW43/Flash coupling here.
 //! ============================================================================
 
 use defmt::{info, trace};
 use embassy_rp::gpio::Output;
 use embassy_time::Timer;
+
+use crate::services::console::ConsoleHandle;
+use crate::services::network::{NetworkHandle, NetworkStatus};
 
 /// LED toggle half-period in milliseconds (`100 ms` for v1 baseline, `500 ms` for `demo-v2`).
 #[cfg(not(feature = "demo-v2"))]
@@ -38,5 +41,43 @@ pub async fn blinky_task(mut led: Output<'static>) {
         led.toggle();
         trace!("User LED toggled; sleeping {=u64}ms", BLINK_PERIOD_MS);
         Timer::after_millis(BLINK_PERIOD_MS).await;
+    }
+}
+
+/// Demonstrates upper-layer user code consuming shared `NetworkService` status
+/// without owning wireless hardware or interfering with `OtaService`.
+#[embassy_executor::task]
+pub async fn network_observer_task(network: NetworkHandle, console: ConsoleHandle) {
+    if let Some(mut rx) = network.watch() {
+        loop {
+            match rx.changed().await {
+                NetworkStatus::Connected(ip) => {
+                    let link_up = network.stack().is_link_up();
+                    info!(
+                        "Application layer observed network UP (ip={=u8}.{=u8}.{=u8}.{=u8}, link_up={=bool})",
+                        ip[0], ip[1], ip[2], ip[3], link_up
+                    );
+                    console
+                        .log_line(format_args!(
+                            "[user-app] Shared network ready (ip={}.{}.{}.{}, link_up={link_up})",
+                            ip[0], ip[1], ip[2], ip[3]
+                        ))
+                        .await;
+                }
+                NetworkStatus::Unconfigured => {
+                    info!("Application observer: Wi-Fi unconfigured; user workload remains active");
+                    return;
+                }
+                other => {
+                    trace!("Network status transition: {}", other);
+                }
+            }
+        }
+    } else {
+        let (stack, ip) = network.wait_ready().await;
+        info!(
+            "Application layer observed network UP (ip={=u8}.{=u8}.{=u8}.{=u8}, link_up={=bool})",
+            ip[0], ip[1], ip[2], ip[3], stack.is_link_up()
+        );
     }
 }

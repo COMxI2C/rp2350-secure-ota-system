@@ -13,3 +13,5 @@ pub mod flash;
 pub mod sha256;
 pub mod system;
 pub mod uart_console;
+#[cfg(feature = "wifi")]
+pub mod wifi;

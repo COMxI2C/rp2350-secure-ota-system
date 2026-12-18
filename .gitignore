@@ -4,9 +4,11 @@ tools/*/target/
 /.agents
 **/*.rs.bk
 
-# Host-generated signing keys and packaged OTA artifacts
+# Host-generated signing keys, local Wi-Fi credentials, third-party binary blobs, and OTA artifacts
 .keys/
 *.key
+.env.wifi
+assets/cyw43-firmware/
 *.ota.bin
 
 # Private full engineering design & personal engineering standards (kept local or in a separate private repo)

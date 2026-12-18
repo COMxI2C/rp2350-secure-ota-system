@@ -52,6 +52,17 @@ This public log records third-party crate limitations and missing abstractions d
 
 ---
 
+### 4. `embassy-rp 0.9.0`: Premature PIO Pin Reset in `on_pio_drop()`
+
+- **Symptom:** Returning only `StateMachine<'d, PIO0, 0>` (inside `cyw43_pio::PioSpi`) from a helper function and dropping `pio::Common` or unused state machines caused every subsequent CYW43 gSPI read to return `0x00000000` (`TX stalled`).
+- **Root Cause:** In `embassy-rp 0.9.0` (`src/pio/mod.rs`), `Pio::new()` initializes `state.users = 5` (`Common` + `SM0..SM3`), and `on_pio_drop()` compared the *post-decrement* count against `1` (`if users_state == 1`) instead of checking pre-decrement `val == 1`. Dropping `Common` + `SM1..SM3` lowered the counter to `1`, prematurely clearing `GPIO24`/`GPIO29` `FUNCSEL` to `NULL` while `SM0` was still running (fixed upstream on `embassy` `main`).
+- **Project Workaround:** `crates/platform-rp2350/src/drivers/wifi.rs` retains `pio::Common<'static, PIO0>` in a `StaticCell` (`PIO0_COMMON`) for `'static` lifetime — zero `unsafe` and zero dependency patches.
+
+### 5. `cyw43-pio 0.9.0` + `cyw43 0.6.0`: Pico 2 W Clock Divider & Default `JoinAuth`
+
+- **Clock Divider:** `cyw43_pio::DEFAULT_CLOCK_DIVIDER` (75 MHz PIO / 37.5 MHz gSPI) fails gSPI backplane bring-up on RP2350 Pico 2 W RM2; upstream examples switch to `RM2_CLOCK_DIVIDER` (50 MHz PIO / 25 MHz gSPI).
+- **Default `JoinOptions::new()`:** Defaults to `JoinAuth::Wpa2Wpa3` (`AUTH_SAE` + `WPA_AUTH_WPA3_SAE_PSK`), which intermittently stalled 4-way EAPOL handshakes (`EVENT PSK_SUP status=4 reason=15`) against WPA2-PSK-only access points until explicitly narrowed to `JoinAuth::Wpa2`. Also `cyw43` asserts `LinkState::Up` upon `SET_SSID` before `PSK_SUP` completes keying, delaying DHCPv4 until the second `DISCOVER` retry.
+
 ## Tracking Log
 
 | Date | Crate / Version | Finding | Project Impact | Upstream Status |
@@ -59,3 +70,5 @@ This public log records third-party crate limitations and missing abstractions d
 | 2026-12-17 | `embassy-rp 0.9.0` | No `SHA256` HAL driver | Custom PAC driver in `platform-rp2350` | Open candidate |
 | 2026-12-17 | `embassy-rp 0.9.0` | No managed `QMI ATRANS` API | Slot-specific linked images (`SlotA`/`SlotB`) | Open candidate |
 | 2026-12-17 | `embassy-rp 0.9.0` | Watchdog `16.77 s` cap (`panic!`) + partial `ResetReason` | `15 s` trial watchdog + `POWMAN` PAC adapter | Open candidate |
+| 2026-12-18 | `embassy-rp 0.9.0` | `on_pio_drop()` off-by-one resets PIO pin `FUNCSEL` | `PIO0_COMMON` retained in `StaticCell` | Fixed on upstream `main` |
+| 2026-12-18 | `cyw43-pio 0.9.0` / `cyw43 0.6.0` | `RM2_CLOCK_DIVIDER` + `JoinAuth::Wpa2Wpa3` on WPA2 APs | Explicit `RM2_CLOCK_DIVIDER` & `JoinAuth::Wpa2` | Upstream example / quirk |

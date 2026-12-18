@@ -1,5 +1,5 @@
-//! Configure linker scripts for the RP2350 firmware application across
-//! standalone development (`0x1000_0000`), Slot A (`0x1004_0080`), and Slot B (`0x1022_0080`).
+//! Configure linker scripts and optional local Wi-Fi provisioning (`OTA-NFR-003`)
+//! for `rp2350-ota-application` across `standalone`, `slot-a`, and `slot-b`.
 
 use std::env;
 use std::fs;
@@ -38,5 +38,80 @@ fn main() {
     fs::copy(&riscv_x, out_dir.join("rp235x_riscv.x")).expect("Failed to copy rp235x_riscv.x");
     println!("cargo:rerun-if-changed={}", riscv_x.display());
 
+    emit_wifi_config(&workspace_root, &out_dir);
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+fn emit_wifi_config(workspace_root: &PathBuf, out_dir: &PathBuf) {
+    println!("cargo:rerun-if-env-changed=OTA_WIFI_SSID");
+    println!("cargo:rerun-if-env-changed=OTA_WIFI_PASS");
+
+    let env_file = workspace_root.join(".env.wifi");
+    println!("cargo:rerun-if-changed={}", env_file.display());
+
+    let (mut ssid, mut pass) = if env_file.exists() {
+        let content = fs::read_to_string(&env_file).expect("Failed reading .env.wifi");
+        parse_env_wifi(&content)
+    } else {
+        (None, None)
+    };
+
+    if let Ok(env_ssid) = env::var("OTA_WIFI_SSID") {
+        ssid = Some(env_ssid);
+    }
+    if let Ok(env_pass) = env::var("OTA_WIFI_PASS") {
+        pass = Some(env_pass);
+    }
+
+    let (configured, ssid_val, pass_val) = match ssid {
+        Some(s) if !s.trim().is_empty() => (true, s, pass.unwrap_or_default()),
+        _ => {
+            println!(
+                "cargo:warning=No .env.wifi or OTA_WIFI_SSID configured; Wi-Fi NetworkManager will remain idle until provisioned"
+            );
+            (false, String::new(), String::new())
+        }
+    };
+
+    let generated = format!(
+        "pub const WIFI_CONFIGURED: bool = {configured};\n\
+         pub const WIFI_SSID: &str = {ssid_val:?};\n\
+         pub const WIFI_PASS: &str = {pass_val:?};\n"
+    );
+    fs::write(out_dir.join("wifi_config.rs"), generated).expect("Failed writing wifi_config.rs");
+}
+
+fn parse_env_wifi(content: &str) -> (Option<String>, Option<String>) {
+    let mut ssid = None;
+    let mut pass = None;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val
+            .trim()
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .or_else(|| {
+                val.trim()
+                    .strip_prefix('\'')
+                    .and_then(|v| v.strip_suffix('\''))
+            })
+            .unwrap_or_else(|| val.trim())
+            .to_string();
+
+        match key {
+            "OTA_WIFI_SSID" => ssid = Some(val),
+            "OTA_WIFI_PASS" => pass = Some(val),
+            _ => {}
+        }
+    }
+
+    (ssid, pass)
 }
